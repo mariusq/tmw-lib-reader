@@ -1,3 +1,6 @@
+import { illustrationSource, lineHeight, loadTypography, usePeek, type Typography } from "../../../packages/reader-core/comfort";
+import { Illustration, PeekButton, TypographyControls } from "../../../packages/reader-core/ComfortControls";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { localDay } from "../../../packages/reader-core/readingActivity";
 import { useReadingActivity } from "./useReadingActivity";
 import { READER_FURIGANA_KEY, applyReaderFurigana } from "../../../packages/reader-core/readerFurigana";
@@ -77,8 +80,15 @@ function ReaderSession({
   const navigationIntent = useRef<{ view: Rendition; pending: boolean; active: number } | null>(null);
   const suppressPosition = useRef(false);
   const [remotePosition, setRemotePosition] = useState<PositionSnapshot | null>(null);
-  const advanceRef = useRef<() => Promise<void>>(async () => {});
-  const retreatRef = useRef<() => Promise<void>>(async () => {});
+  const keys = useRef<(event: KeyboardEvent) => void>(() => {});
+  const [typography, setTypography] = useState(() => loadTypography("gothic"));
+  const [fixed, setFixed] = useState(false);
+  const [image, setImage] = useState<string>();
+  const [jumps, setJumps] = useState<string[]>([]);
+  const [full, setFull] = useState(false);
+  const typePanel = useRef<HTMLDetailsElement>(null);
+  const help = useRef<HTMLDialogElement>(null);
+  const peek = usePeek(rendition);
   const [readerBook, setReaderBook] = useState<ReaderBook | null>(null);
   const [theme, setTheme] = useState<Theme>(() =>
     readerTheme(localStorage.getItem(READER_THEME_KEY), "dark"),
@@ -289,10 +299,61 @@ function ReaderSession({
       setError(`Could not turn the page: ${String(reason)}`);
     }
   }
+
+  async function jump(view: Rendition, target: string, back = false) {
+    if (suppressPosition.current || navigationIntent.current || rendition.current !== view) return;
+    const from = latestLocation.current;
+    await navigate(view, () => view.display(target));
+    if (rendition.current !== view) return;
+    if (back) setJumps(stack => stack.slice(0, -1));
+    else if (from && from !== latestLocation.current) setJumps(stack => [...stack.slice(-19), from]);
+  }
+
+  function jumpBack() {
+    const view = rendition.current;
+    if (view && jumps.length && !busy) void jump(view, jumps[jumps.length - 1], true).catch(e => setError(String(e)));
+  }
+
   useEffect(() => {
-    advanceRef.current = advance;
-    retreatRef.current = retreat;
-  });
+    const outside = (event: PointerEvent) => {
+      const panel = typePanel.current;
+      if (panel?.open && !panel.contains(event.target as Node)) panel.open = false;
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, []);
+
+  useEffect(() => {
+    const element = host.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const view = rendition.current;
+      if (!busy && view && element.clientWidth && element.clientHeight)
+        view.resize(element.clientWidth, element.clientHeight, latestLocation.current ?? undefined);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [busy]);
+
+  useEffect(() => {
+    if (!full) return;
+    // Keep the chrome-free layout available in browser previews too.
+    let disposed = false;
+    let entered = false;
+    if ("__TAURI_INTERNALS__" in window) {
+      const app = getCurrentWindow();
+      void app.isFullscreen().then(async already => {
+        if (already || disposed) return;
+        await app.setFullscreen(true);
+        if (disposed) await app.setFullscreen(false);
+        else entered = true;
+      }).catch(() => { /* WebView still has the distraction-free layout. */ });
+      return () => {
+        disposed = true;
+        if (entered) void app.setFullscreen(false).catch(() => {});
+      };
+    }
+  }, [full]);
 
   useEffect(() => () => { positionSync.current = null; }, []);
 
@@ -302,12 +363,12 @@ function ReaderSession({
     let poll: ReturnType<typeof setInterval> | undefined;
     const refresh = () => { if (!disposed && document.visibilityState === "visible") void positionSync.current?.refresh(); };
     const resumeCfi = latestLocation.current;
-    latestLocation.current = null;
     const open = async () => {
       try {
         const selected = await invoke<ReaderBook | null>("get_reader_book", { bookId });
         if (!selected) throw new Error("This book is no longer in the catalog.");
         if (disposed || !host.current) return;
+        setChapterPending(false);
         setProgress(null);
         setBusy(true);
         setActivityReady(false);
@@ -340,11 +401,16 @@ function ReaderSession({
         await instance.opened;
         if (disposed || !host.current) return;
         fixedLayout.current = instance.packaging.metadata.layout === "pre-paginated";
+        setFixed(fixedLayout.current);
         instance.spine.hooks.content.register((doc: Document) => {
           applyReaderWriting(doc, writing, fixedLayout.current);
+          if (!fixedLayout.current) applyTypography(doc, typography);
           applyReaderFurigana(doc, hideFurigana, fixedLayout.current);
         });
-        host.current.style.maxWidth = !fixedLayout.current && writing === "horizontal-tb" ? "64rem" : "none";
+        host.current.style.maxWidth = !fixedLayout.current && writing === "horizontal-tb" ?
+          { narrow: "80rem", normal: "64rem", wide: "50rem" }[typography.margin] : "none";
+        host.current.parentElement!.style.padding = fixedLayout.current ? "0" :
+          { narrow: "0", normal: "8px", wide: "min(4vw, 48px)" }[typography.margin];
         const view = instance.renderTo(host.current, { ...readerRenditionOptions(), ...(!fixedLayout.current ? { flow: "paginated", defaultDirection: "ltr", spread: "none" } : {}) });
         rendition.current = view;
         let characterIndexReady = false;
@@ -372,15 +438,22 @@ function ReaderSession({
             positionSync.current?.save(cfi);
           }
         });
-        view.on("rendered", () => { applyAppearance(view, theme, fontSize, fixedLayout.current); attachDictionaryHandlers(view, dictionaryEnabled, dictionaryModifier, lookupTarget, dismissDictionary); });
-        view.on("keydown", (event) =>
-          handleReaderKey(event as KeyboardEvent, advanceRef.current, retreatRef.current, onClose, writing),
-        );
+        view.on("rendered", () => {
+          if (disposed) return;
+          applyAppearance(view, theme, fontSize, fixedLayout.current);
+          attachDictionaryHandlers(view, dictionaryEnabled, dictionaryModifier, lookupTarget, () => {
+            dismissDictionary();
+            if (typePanel.current) typePanel.current.open = false;
+          }, setImage);
+        });
+        for (const event of ["keydown", "keyup"]) {
+          view.on(event, e => { if (!disposed) keys.current(e as KeyboardEvent); });
+        }
         applyAppearance(view, theme, fontSize, fixedLayout.current);
         await view.display(resumeCfi ?? initialCfi ?? saved.locationCfi ?? undefined);
         if (disposed) return;
         opening = false;
-        if (initialCfi && !resumeCfi) positionSync.current?.save(initialCfi);
+        if (initialCfi && !existingSync && !resumeCfi) positionSync.current?.save(initialCfi);
         if (existingSync) refresh();
         poll = setInterval(refresh, 5000);
         window.addEventListener("focus", refresh);
@@ -411,7 +484,7 @@ function ReaderSession({
     };
     // Writing mode recreates pagination at the saved CFI; other appearance changes apply below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookId, writing, hideFurigana]);
+  }, [bookId, writing, hideFurigana, typography]);
 
   useEffect(() => {
     localStorage.setItem(READER_THEME_KEY, theme);
@@ -422,13 +495,68 @@ function ReaderSession({
   }, [fontSize]);
   useEffect(() => { localStorage.setItem("tmw-dictionary-enabled", String(dictionaryEnabled)); void invoke("set_app_setting", { key: "reader_dictionary_enabled", value: String(dictionaryEnabled) }); }, [dictionaryEnabled]);
   useEffect(() => { localStorage.setItem("tmw-dictionary-modifier", dictionaryModifier); void invoke("set_app_setting", { key: "reader_dictionary_modifier", value: dictionaryModifier }); }, [dictionaryModifier]);
+  function toggleFurigana() {
+    peek.setActive(false);
+    localStorage.setItem(READER_FURIGANA_KEY, String(!hideFurigana));
+    setHideFurigana(!hideFurigana);
+  }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      handleReaderKey(event, advanceRef.current, retreatRef.current, onClose, writing);
+      const key = event.key.toLowerCase();
+      if (event.type === "keyup") {
+        if (key === "r") peek.setActive(false);
+        return;
+      }
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || image || help.current?.open) return;
+      const target = event.target as HTMLElement | null;
+      const opened = document.querySelector<HTMLDetailsElement>(".desktop-reader details[open]");
+      if (key === "escape") {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (dictionaryOpen) dismissDictionary();
+        else if (dictionaryManagerOpen) setDictionaryManagerOpen(false);
+        else if (historyOpen) setHistoryOpen(false);
+        else if (passagesOpen) setPassagesOpen(false);
+        else if (opened) opened.open = false;
+        else if (full) setFull(false);
+        else onClose();
+        return;
+      }
+      if (target?.closest?.("input,textarea,select,[contenteditable]") ||
+          dictionaryManagerOpen || historyOpen || passagesOpen || dictionaryOpen ||
+          (key === " " && target?.closest?.("button,summary,a"))) return;
+      const vertical = writing === "vertical-rl";
+      if (key === "pagedown" || key === " " || key === (vertical ? "arrowleft" : "arrowright")) void advance();
+      else if (key === "pageup" || key === (vertical ? "arrowright" : "arrowleft")) void retreat();
+      else if (event.repeat) return;
+      else if (key === "f11") setFull(value => !value);
+      else if (key === "?") help.current?.showModal();
+      else if (key === "f" && !fixed) toggleFurigana();
+      else if (key === "r" && hideFurigana && !fixed) peek.setActive(true);
+      else if (key === "j") jumpBack();
+      else if (key === "t") {
+        const picker = document.querySelector<HTMLDetailsElement>(".desktop-reader .reader-chapter-picker");
+        if (picker) { picker.open = !picker.open; picker.querySelector("summary")?.focus(); }
+      } else if (key === "d") {
+        lookupGeneration.current++;
+        setSelection(null);
+        setDictionaryEntries([]);
+        setDictionaryQuery("");
+        setDictionaryError(null);
+        setHistoryError(null);
+        setLookupCount(null);
+        setDictionaryOpen(true);
+      } else return;
+      event.preventDefault();
     };
+    keys.current = onKey;
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, writing]);
+    window.addEventListener("keyup", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
+    };
+  });
 
   return (
     <main
@@ -436,9 +564,25 @@ function ReaderSession({
         colorScheme: readerThemes[theme].dark ? "dark" : "light",
         "--reader-background": readerThemes[theme].background,
         "--reader-foreground": readerThemes[theme].foreground } as CSSProperties}
-      className={`desktop-reader fixed inset-0 z-50 flex flex-col ${readerThemes[theme].dark ? "bg-stone-950 text-stone-100" : "bg-stone-100 text-stone-900"}`}
+      className={`desktop-reader ${full ? "reader-full" : ""} fixed inset-0 z-50 flex flex-col ${readerThemes[theme].dark ? "bg-stone-950 text-stone-100" : "bg-stone-100 text-stone-900"}`}
       aria-label="EPUB reader"
     >
+      {image && <Illustration src={image} dismiss={() => setImage(undefined)} />}
+      <dialog ref={help} aria-label="Reader shortcuts" className="reader-help">
+        <h2 className="mb-4 text-lg font-semibold">Reader shortcuts</h2>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
+          <dt>← / →</dt><dd>Turn pages in reading direction</dd>
+          <dt>Space / PgDn</dt><dd>Next page</dd>
+          <dt>PgUp</dt><dd>Previous page</dd>
+          <dt>T / J</dt><dd>Chapters / Jump back</dd>
+          <dt>F / Hold R</dt><dd>Hide or show furigana / Peek</dd>
+          <dt>D</dt><dd>Search dictionary</dd>
+          <dt>F11</dt><dd>Toggle fullscreen</dd>
+          <dt>?</dt><dd>Show shortcuts</dd>
+          <dt>Esc</dt><dd>Dismiss, exit fullscreen or close book</dd>
+        </dl>
+        <button className="reader-control mt-4" onClick={() => help.current?.close()}>Close shortcuts</button>
+      </dialog>
       {remotePosition && <div role="status" className="flex flex-wrap items-center gap-3 border-b p-3">
         <span>Reading position updated on another device.</span>
         <button className="reader-control" disabled={!remotePosition.locationCfi} onClick={() => {
@@ -480,7 +624,7 @@ function ReaderSession({
               lookupGeneration.current++;
               setDictionaryOpen(false);
               setChapterPending(true);
-              void navigate(view, () => view.display(href)).catch((reason) => {
+              void jump(view, href).catch((reason) => {
                 if (rendition.current === view) setError(`Could not open chapter: ${String(reason)}`);
               }).finally(() => { if (rendition.current === view) setChapterPending(false); });
             }} />
@@ -511,6 +655,16 @@ function ReaderSession({
             {finished ? "Finished · Mark unfinished" : "Mark finished"}
           </button>
           {!busy && !error && <ReadingStatus compact key={statusRevision} bookId={bookId} onChanged={() => { void invoke<{status: string}>("get_reading_state", { bookId }).then(state => setFinished(state.status === "finished")); }} />}
+          {!fixed && <details ref={typePanel} className="reader-type">
+            <summary className="reader-control">Typography</summary>
+            <div>
+              <div className="mb-4 flex items-center justify-between">
+                <strong>Typography</strong>
+                <button className="reader-control" onClick={() => { if (typePanel.current) typePanel.current.open = false; }}>Done</button>
+              </div>
+              <TypographyControls value={typography} change={setTypography} />
+            </div>
+          </details>}
           <div className="reader-font-group flex items-center" role="group" aria-label="Text size">
           <button
             className="reader-control"
@@ -532,7 +686,8 @@ function ReaderSession({
             A+
           </button>
           </div>
-          <label className="reader-control flex items-center gap-2"><input type="checkbox" checked={hideFurigana} onChange={(event) => { localStorage.setItem(READER_FURIGANA_KEY, String(event.target.checked)); setHideFurigana(event.target.checked); }} />Hide furigana</label>
+          <label className="reader-control flex items-center gap-2"><input type="checkbox" checked={hideFurigana} onChange={toggleFurigana} />Hide furigana</label>
+          {hideFurigana && !fixed && <PeekButton {...peek} />}
           <select className="reader-control" aria-label="Writing direction" value={writing} onChange={(event) => { localStorage.setItem(READER_WRITING_KEY, event.target.value); setWriting(readerWriting(event.target.value)); }}><option value="horizontal-tb">Horizontal left to right</option><option value="vertical-rl">Vertical right to left</option></select>
           <select className="reader-control" aria-label="Reading theme" value={theme}
             title="Reading theme"
@@ -672,7 +827,7 @@ function ReaderSession({
               onJump={async (_passage, cfi) => {
                 if (!rendition.current) throw new Error("Reader is not ready.");
                 const view = rendition.current;
-                await navigate(view, () => view.display(cfi));
+                await jump(view, cfi);
                 setPassagesOpen(false);
               }}
             />
@@ -694,7 +849,7 @@ function ReaderSession({
                 }
                 if (!rendition.current) throw new Error("Reader is not ready.");
                 const view = rendition.current;
-                await navigate(view, () => view.display(cfi));
+                await jump(view, cfi);
                 setHistoryOpen(false);
               }}
             />
@@ -706,6 +861,9 @@ function ReaderSession({
         className={`flex shrink-0 justify-between border-t p-3 ${readerThemes[theme].dark ? "border-white/10 bg-stone-900" : "border-stone-300 bg-white"}`}
       >
         <div className="flex flex-wrap items-center gap-2">
+          <button className="reader-control" onClick={() => setFull(!full)}>{full ? "Exit fullscreen" : "Fullscreen"}</button>
+          <button className="reader-control" title="Reader shortcuts" onClick={() => help.current?.showModal()}>Shortcuts</button>
+          {!!jumps.length && <button className="reader-control" onClick={jumpBack}>Jump back</button>}
           <button className="reader-control" onClick={() => setDictionaryManagerOpen(value => !value)} aria-expanded={dictionaryManagerOpen}>Manage dictionaries</button>
           <button className="reader-control" onClick={() => setDictionaryModifier((value) => (value === "alt" ? "ctrl" : "alt"))}>
             Trigger: {dictionaryModifier === "alt" ? "Alt-click" : "Ctrl-click"}
@@ -730,6 +888,15 @@ function ReaderSession({
   );
 }
 
+function applyTypography(doc: Document, typography: Typography) {
+  const family = typography.font === "mincho" ? "Yu Mincho, MS Mincho, serif" : "Yu Gothic UI, Yu Gothic, Meiryo, sans-serif";
+  const style = doc.createElement("style");
+  style.setAttribute("data-tmw-type", "");
+  style.textContent = "body, body * {font-family:" + family + " !important;} " +
+    "body, p, div, li, blockquote, span {line-height:" + lineHeight(typography, "1.85") + " !important;}";
+  (doc.head ?? doc.documentElement).append(style);
+}
+
 function applyAppearance(rendition: Rendition, theme: Theme, fontSize: number, fixedLayout: boolean) {
   rendition.themes.default({
     html: {
@@ -742,8 +909,6 @@ function applyAppearance(rendition: Rendition, theme: Theme, fontSize: number, f
       "background-color": `${readerThemes[theme].background} !important`,
       background: `${readerThemes[theme].background} !important`,
       color: `${readerThemes[theme].foreground} !important`,
-      "font-family": "Yu Gothic UI, Yu Gothic, Meiryo, serif",
-      "line-height": "1.85",
     },
   });
   (rendition.getContents?.() as unknown as Array<{ document: Document }> | undefined)?.forEach((content) => applyReaderColors(content.document, theme, fixedLayout));
@@ -756,6 +921,7 @@ function attachDictionaryHandlers(
   modifier: "alt" | "ctrl",
   lookup: (text: string, offset: number, cfi: string) => Promise<void>,
   dismiss: () => void,
+  showImage: (src: string) => void,
 ) {
   for (const content of rendition.getContents?.() ?? []) {
     const document = content.document;
@@ -763,6 +929,9 @@ function attachDictionaryHandlers(
     document.documentElement.dataset.tmwDictionaryBound = "true";
     document.addEventListener("pointerdown", dismiss, true);
     document.addEventListener("click", (event) => {
+      const element = event.target as Element | null;
+      const src = element?.closest && illustrationSource(element);
+      if (src) { event.preventDefault(); showImage(src); return; }
       if (!enabled) return;
       if (!(modifier === "alt" ? event.altKey : event.ctrlKey)) return;
       const point = caretAt(document, event.clientX, event.clientY, false);
@@ -778,30 +947,5 @@ function attachDictionaryHandlers(
         void lookup(raw, offset, cfi);
       }
     }, true);
-  }
-}
-
-function handleReaderKey(
-  event: KeyboardEvent,
-  advance: () => Promise<void>,
-  retreat: () => Promise<void>,
-  onClose: () => void,
-  writing: string = "horizontal-tb",
-) {
-  const target = event.target as HTMLElement | null;
-  if (target?.closest?.("input,textarea,select,[contenteditable='true']")) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    onClose();
-    return;
-  }
-  // Match the pagination axis chosen by epub.js for the selected writing mode.
-  if (event.key === (writing === "vertical-rl" ? "ArrowLeft" : "ArrowRight")) {
-    event.preventDefault();
-    void advance();
-  }
-  if (event.key === (writing === "vertical-rl" ? "ArrowRight" : "ArrowLeft")) {
-    event.preventDefault();
-    void retreat();
   }
 }

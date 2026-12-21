@@ -69,7 +69,20 @@ these features are in `AGENTS.md`; update this file whenever behavior changes.
   or Vertical right to left; page-turn controls follow the direction.
 - Nine reading palettes: Light, Warm paper, Sepia, Pastel (trans-flag pastels), Matcha,
   Dusk, Pastel night, Midnight and Dark. Font size controls.
-  Hide furigana option. Illustrations fit the page.
+  On reflowable books, choose Gothic or Mincho, line spacing and margins in
+  Typography (desktop) or the reader menu (Android). Preferences stay on the device.
+- Hide furigana and hold Peek to reveal it temporarily without moving the text.
+  On desktop you can also hold R.
+- Click or tap a local illustration to zoom from fit to 5×. Drag or scroll to pan.
+  Linked images retain their links. The viewer supports embedded images and
+  image references inside SVG wrappers. Standalone vector drawings stay on the page.
+- Jump back returns to earlier locations after chapter, passage or same-book
+  history jumps. The last 20 jumps are kept while the book is open.
+- Desktop fullscreen (F11) hides the toolbars. Move the pointer to the top or
+  bottom edge to reveal them. Escape dismisses overlays or exits fullscreen
+  before closing the book. Press ? for shortcuts. Arrows follow reading direction,
+  Space/PageDown advance, PageUp goes back, T opens chapters, J jumps back,
+  F toggles furigana and D opens manual dictionary search.
 - A Go to chapter picker built from the book's own table of contents, including
   nested entries.
 - Desktop shows a character-based progress percentage.
@@ -130,25 +143,7 @@ Effort: **S** = under ~1 hour of agent work, **M** = a few hours,
 
 ---
 
-## 1. Reader typography controls (S, both platforms)
-
-**Today:** the reflowable font stack and `line-height: 1.85` are hard-coded in
-`src/features/reader/EpubReader.tsx` (~line 745) and
-`apps/android/src/readerPresentation.ts`. Only font size is adjustable.
-
-**Proposal:** add device-local preferences beside the existing
-`tmw-reader-font-size`:
-- `tmw-reader-font` — Gothic (sans) / Mincho (serif) / Publisher default.
-- `tmw-reader-line-height` — 1.5 / 1.75 / 2.0 / 2.25.
-- `tmw-reader-margin` — narrow / normal / wide (page padding, and the bounded
-  horizontal reading width on desktop).
-
-**Notes:** use the same "recreate pagination at the current CFI" path as the
-writing mode and Hide furigana settings. Fixed-layout books keep the
-publication's styling. Keep the Android Japanese locale and font ordering from
-the kanji glyph fix. Add the new preferences to phone recovery exports.
-
-## 2. "Next in series" handoff (S–M, desktop first)
+## 1. "Next in series" handoff (S–M, desktop first)
 
 **Today:** series membership exists (explicit series labels plus bundled
 proposals), but finishing a volume leaves the reader at a dead end.
@@ -166,7 +161,7 @@ proposals), but finishing a volume leaves the reader at a dead end.
 Never infer completion from a final-page visit; showing the card is not the
 same as marking the book Finished.
 
-## 3. Saved-passage and lookup-history export (S, desktop)
+## 2. Saved-passage and lookup-history export (S, desktop)
 
 **Today:** passages and lookup history can only be viewed in the app (the user
 reviews vocabulary separately in Jiten).
@@ -181,7 +176,7 @@ so nothing is written into source folders.
 Anki can import also serves people who study elsewhere, without adding any
 study features to the app.
 
-## 4. Estimated time left in chapter/book (S–M, both platforms)
+## 3. Estimated time left in chapter/book (S–M, both platforms)
 
 **Today:** the app already has character-based progress locations and stores
 measured characters covered against active reading time.
@@ -196,17 +191,7 @@ books.
 150-character location index, and the rate comes from existing activity tables.
 It never creates new tracking data.
 
-## 5. Distraction-free / fullscreen reading (S, desktop)
-
-**Proposal:** F11 (or a toolbar button) puts the Tauri window into fullscreen.
-The reader toolbar and footer auto-hide and reappear when the pointer reaches
-the top or bottom edge, or on any keypress. Escape exits. The Alt/Ctrl lookup
-modifier and its priority are unchanged.
-
-**Notes:** reading-activity focus handling already uses native window focus, so
-fullscreen should not affect time tracking. Check this anyway.
-
-## 6. Personal rating and short review (S–M, desktop + sync)
+## 4. Personal rating and short review (S–M, desktop + sync)
 
 **Proposal:** an optional 1–5 rating and private note on a book in Book Details,
 which the library can sort and filter by ("Rated 4+", "Finished, unrated").
@@ -216,7 +201,7 @@ Smart shelves gain a rating filter.
 included in backups). Syncing to the phone is optional, as a later v3 user-sync
 field. Doing it desktop-only first is fine.
 
-## 7. Optional daily reading target (S, both platforms)
+## 5. Optional daily reading target (S, both platforms)
 
 **Proposal:** an opt-in target, off by default, such as "20 minutes" or
 "5,000 characters a day". Home shows a quiet progress ring for today, and the
@@ -226,7 +211,7 @@ heatmap can outline days that met the target.
 user enables it, with no nagging or notifications, and it is derived purely from
 existing activity totals. The setting is a device-local preference.
 
-## 8. Library statistics page (M, desktop)
+## 6. Library statistics page (M, desktop)
 
 **Proposal:** a Stats view built from data the app already stores. It shows
 books finished per month or year (from explicit completion dates), total reading
@@ -236,19 +221,11 @@ library splits across statuses. Each view can be exported to CSV.
 **Notes:** read-only queries only. It can extend Home's existing activity
 aggregation instead of adding new tables.
 
-## 9. Desktop reader keyboard map and help overlay (S)
+## 7. Save a sentence with a shortcut (desktop)
 
-**Proposal:** add more keyboard shortcuts:
-- `PageUp`/`PageDown` and `Space` for page turns.
-- `T` to open the table of contents.
-- `F` to toggle furigana.
-- `D` for manual dictionary search.
-- `B` to save the current sentence as a passage.
+**Proposal:** use B to save a passage when a sentence and its anchor are available.
 
-Pressing `?` shows an overlay listing every shortcut. Page-turn keys follow the
-writing mode, matching the existing vertical-rl rule.
-
-## 10. Lookup "seen before" indicator (M, both platforms)
+## 8. Lookup "seen before" indicator (M, both platforms)
 
 **Proposal:** when the dictionary popup opens for a headword the user has looked
 up before, show "Looked up 3× · last in <book>". That entry links to the

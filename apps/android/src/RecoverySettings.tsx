@@ -6,7 +6,7 @@ export function recoveryReaderSettings(storage: Storage) {
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
     if (key && (key.startsWith("tmw-local-cfi-") ||
-      ["tmw-reader-font-size", "tmw-reader-theme", "tmw-reader-writing-mode", "tmw-reader-hide-furigana", "tmw-last-download", "tmw-screen", "tmw-consolidate-series", "tmw-series-confidence", "tmw-series-group-copies", "tmw-home-metric", "tmw-show-covers"].includes(key))) {
+      ["tmw-reader-font", "tmw-reader-line-height", "tmw-reader-margin", "tmw-reader-font-size", "tmw-reader-theme", "tmw-reader-writing-mode", "tmw-reader-hide-furigana", "tmw-last-download", "tmw-screen", "tmw-consolidate-series", "tmw-series-confidence", "tmw-series-group-copies", "tmw-home-metric", "tmw-show-covers"].includes(key))) {
       result[key] = storage.getItem(key) ?? "";
     }
   }

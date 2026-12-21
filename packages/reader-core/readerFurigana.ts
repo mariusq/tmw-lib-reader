@@ -9,5 +9,5 @@ export function applyReaderFurigana(doc: Document, hidden: boolean, fixedLayout 
     style.setAttribute("data-tmw-furigana", "");
     (doc.head ?? doc.documentElement).append(style);
   }
-  style.textContent = hidden ? "rt, rp { display: none !important; }" : "";
+  style.textContent = hidden ? ":root:not([data-tmw-peek]) rt { visibility: hidden !important; } rp { display: none !important; }" : "";
 }

@@ -565,3 +565,50 @@ button:disabled {
 .generated-cover:not(.generated-cover-vertical) { padding-top: 34%; }
 .generated-cover-vertical { justify-content: flex-end; }
 .generated-cover-vertical > span { writing-mode: vertical-rl; max-height: 100%; font-size: clamp(.5rem, 15cqw, 2rem); line-height: 1.2; }
+
+.reader-type > summary { cursor: pointer; }
+.reader-type > div, .reader-help {
+  color: var(--reader-foreground);
+  background: var(--reader-background);
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 1rem;
+  padding: 1.25rem;
+  box-shadow: 0 12px 48px #0004;
+}
+.reader-help { margin: auto; max-width: min(92vw, 32rem); }
+.reader-help dt { font-weight: 600; }
+.desktop-reader dialog::backdrop { background: #0009; }
+.reader-type > div {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(92vw, 28rem);
+  z-index: 65;
+}
+.reader-type > div label { flex: 1; }
+.reader-type > div select { width: 100% !important; }
+.reader-full > header, .reader-full > footer {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 30;
+  opacity: 0;
+  transition: opacity 150ms ease;
+  pointer-events: none;
+}
+.reader-full > header { top: 0; }
+.reader-full > footer { bottom: 0; }
+.reader-full > :is(header, footer)::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 10px;
+  pointer-events: auto;
+}
+.reader-full > header::before { top: 0; }
+.reader-full > footer::before { bottom: 0; }
+.reader-full > :is(header, footer):is(:hover, :has(:focus-visible), :has(details[open])) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.reader-full > [role="status"] { position: relative; z-index: 40; background: var(--reader-background); }

@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("epubjs", () => ({
   default: () => ({
     opened: Promise.resolve(),
+    loaded: { navigation: Promise.resolve({ toc: [{ label: "Chapter two", href: "two.xhtml" }] }) },
     packaging: { metadata: {} },
     spine: { hooks: { content: { register: vi.fn() } }, spineItems: [{ index: 0, linear: "yes" }], get: () => null },
     destroy: vi.fn(),
@@ -264,4 +265,43 @@ it("shows the import prompt without fallback or history when no source is enable
   });
   expect(await screen.findByText(/Import a local Yomitan dictionary ZIP/)).toBeVisible();
   expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "lookup_dictionary" || command === "record_lookup_history" || command === "ensure_bundled_dictionary")).toBe(false);
+});
+
+it("reopens at the same CFI and peeks from the iframe without saving progress", async () => {
+  localStorage.setItem("tmw-reader-hide-furigana", "true");
+  const source = document.implementation.createHTMLDocument();
+  mock.contents = [{ document: source, cfiFromRange: () => "" }];
+  render(<EpubReader bookId={1} onClose={vi.fn()} />);
+  await screen.findByText("Chapter two");
+  act(() => mock.listeners.get("relocated")?.({ start: { cfi: "original" } }));
+  fireEvent.change(screen.getByLabelText("Typeface"), { target: { value: "mincho" } });
+  await waitFor(() => expect(mock.display).toHaveBeenCalledWith("original"));
+  expect(localStorage.getItem("tmw-reader-font")).toBe("mincho");
+  act(() => mock.listeners.get("keydown")?.(new KeyboardEvent("keydown", { key: "r" })));
+  expect(source.documentElement.hasAttribute("data-tmw-peek")).toBe(true);
+  fireEvent.keyUp(window, { key: "r" });
+  expect(source.documentElement.hasAttribute("data-tmw-peek")).toBe(false);
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "save_reader_position")).toBe(false);
+});
+
+it("returns after a chapter jump and exits fullscreen before closing", async () => {
+  const close = vi.fn();
+  render(<EpubReader bookId={1} onClose={close} />);
+  const chapter = await screen.findByText("Chapter two");
+  const relocate = (cfi: string) => mock.listeners.get("relocated")?.({ start: { cfi } });
+  act(() => relocate("original"));
+  mock.display.mockImplementationOnce(async () => { relocate("chapter"); });
+  fireEvent.keyDown(window, { key: "t" });
+  expect(chapter.closest("details")?.open).toBe(true);
+  fireEvent.click(chapter);
+  await screen.findByText("Jump back");
+  fireEvent.keyDown(window, { key: "j" });
+  expect(mock.display).toHaveBeenLastCalledWith("original");
+  fireEvent.keyDown(window, { key: "F11" });
+  expect(screen.getByText("Exit fullscreen")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: "d" });
+  fireEvent.keyDown(screen.getByLabelText("Offline dictionary").querySelector("input")!, { key: "PageDown" });
+  expect(mock.next).not.toHaveBeenCalled();
 });

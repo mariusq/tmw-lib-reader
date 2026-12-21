@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../../packages/reader-core";
 @theme {
   --color-slate-950: #0c0a09;
   --color-slate-900: #141211;
@@ -432,9 +433,7 @@ summary {
   gap: 8px;
   touch-action: none;
 }
-.reader-screen .reader-host {
-  height: calc(100% - 52px);
-}
+
 .reader-menu {
   width: 100%;
   max-width: 640px;

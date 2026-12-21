@@ -6,7 +6,7 @@ it("toggles ruby annotations without altering text or creating duplicate styles"
   doc.body.innerHTML = "<ruby>日本<rp>(</rp><rt>にほん</rt><rp>)</rp></ruby>";
   const original = doc.body.innerHTML;
   applyReaderFurigana(doc, true);
-  expect(doc.querySelector("style")?.textContent).toContain("display: none !important");
+  expect(doc.querySelector("style")?.textContent).toContain(":root:not([data-tmw-peek]) rt { visibility: hidden !important; }");
   applyReaderFurigana(doc, false);
   expect(doc.querySelector("style")?.textContent).toBe("");
   expect(doc.querySelectorAll("style[data-tmw-furigana]")).toHaveLength(1);
