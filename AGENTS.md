@@ -97,11 +97,13 @@ Latest packages (2026-10-19, reading-position sync correction):
 Acceptance still pending (builds and fixtures do not establish it):
 - Interactive Windows: generated covers, library comfort pass (grid density, hover
   Read pill, Ctrl+F), Settings categories, series navigation/layout, reader layout,
-  palettes, writing modes, furigana, chapter picker, progress percentage, Home and
+  palettes, writing modes, typography, Peek, fullscreen, shortcuts, Jump back,
+  illustration zoom, chapter picker, progress percentage, Home and
   activity in the running WebView, position-sync choices, dictionary restart/offline,
   full-library search-rebuild responsiveness.
 - Physical phone: Phase 6 reader revisions and Phase 7 export picker/ZIP opening,
   reader layout/edges/rotation/resume/offline position, palettes, kanji glyphs,
+  typography, Peek, Jump back, illustration touch controls,
   chapter navigation, series browsing offline, empty-catalog recovery, Home/tracker
   touch layout, real 10–30 minute pages, lock/background/sleep, private interrupted
   and offline sync, cross-device activity clear, PC-to-phone position handoff and
@@ -234,12 +236,19 @@ Smart shelves store versioned validated dynamic filters, never executable SQL.
 Reader rendering: reflowable books use single-page LTR paginated flow; writing mode,
 furigana and palette changes recreate or restyle at the current CFI without
 navigation. Fixed-layout content retains publication styling. Device-local reader
-keys: `tmw-reader-theme`, `tmw-reader-font-size`, `tmw-reader-writing-mode`
+keys: `tmw-reader-theme`, `tmw-reader-font-size`, `tmw-reader-font`,
+`tmw-reader-line-height`, `tmw-reader-margin`, `tmw-reader-writing-mode`
 (legacy vertical-lr resolves to vertical-rl), `tmw-reader-hide-furigana`. Other
 device-local keys: `tmw-app-theme` (desktop library scheme; never applied inside
 `.desktop-reader`), `tmw-show-covers`, `tmw-library-layout`,
 `tmw-consolidate-series`, `tmw-series-confidence`, `tmw-series-group-copies`.
 Android recovery exports include its reader and series preferences.
+Peek changes ruby visibility only, preserving layout, CFIs and the saved preference.
+Keep Jump back history in memory per open book (20 locations). Only successful
+same-book chapter, history and passage jumps add entries. Returning is deliberate
+navigation. Reuse local blob or image data URLs for illustration zoom, never
+inject EPUB markup into the app. Preserve Android tap guards and dialog Back.
+Desktop fullscreen restores the prior window state on exit.
 Desktop progress percentage uses epub.js 150-character CFI locations; hidden until
 indexed and for fixed-layout/image-only books.
 

@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import Reader from "./Reader";
 
 const mock = vi.hoisted(() => ({
-  display: vi.fn(async (_cfi?: string) => {}),
+  display: vi.fn<(cfi?: string) => Promise<void>>(),
   next: vi.fn(async () => {}),
   prev: vi.fn(async () => {}),
   direction: vi.fn(),
@@ -482,3 +482,25 @@ it("turns blank edges in a translated chapter but ignores blank center taps and 
 });
 
 
+
+it("opens local illustrations only after a stationary tap and does not look up text", async () => {
+  vi.mocked(invoke).mockImplementation(async () => ({ progress: null, passages: [], next: null }));
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  await act(async () => { render(<Reader selected={selected} />); });
+  const doc = document.implementation.createHTMLDocument();
+  doc.body.innerHTML = '<img src="blob:fixture">';
+  mock.content?.({ document: doc, cfiFromRange: () => "" });
+  function pointer(type: string, x: number) {
+    const event = new Event(type, { bubbles: true });
+    Object.assign(event, { isPrimary: true, clientX: x, clientY: 10, pointerId: 1 });
+    doc.images[0].dispatchEvent(event);
+  }
+  act(() => { pointer("pointerdown", 10); pointer("pointermove", 50); pointer("pointerup", 50); });
+  expect(screen.queryByLabelText("Illustration")).toBeNull();
+  act(() => { pointer("pointerdown", 10); pointer("pointerup", 10); });
+  fireEvent.click(screen.getByLabelText("Zoom in"));
+  expect(screen.getByAltText("Book illustration").style.width).toBe("150%");
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "lookup_text")).toBe(false);
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
+  expect(screen.queryByLabelText("Illustration")).toBeNull();
+});

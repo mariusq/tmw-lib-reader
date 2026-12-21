@@ -1,9 +1,11 @@
+import { illustrationSource, loadTypography, usePeek } from "../../../packages/reader-core/comfort";
+import { Illustration, PeekButton, TypographyControls } from "../../../packages/reader-core/ComfortControls";
 import { READER_FURIGANA_KEY, applyReaderFurigana } from "../../../packages/reader-core/readerFurigana";
 import { READER_WRITING_KEY, readerWriting } from "../../../packages/reader-core/readerWriting";
 import { READER_THEME_KEY, readerThemes, readerTheme, applyReaderColors } from "../../../packages/reader-core/readerTheme";
 import { caretAt } from "../../../packages/reader-core/caret";
 import { edgePageTurn, isLookupTap } from "./tap";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { type Rendition } from "epubjs";
 import { createReaderBook } from "./workerArchive";
 import { invoke } from "@tauri-apps/api/core";
@@ -50,7 +52,14 @@ export default function Reader({
   const [writing, setWriting] = useState(() => readerWriting(localStorage.getItem(READER_WRITING_KEY)));
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Rendition | null>(null);
+  const [typography, setTypography] = useState(() => loadTypography("mincho"));
+  const [fixed, setFixed] = useState(false);
+  const [image, setImage] = useState<string>();
+  const [jumps, setJumps] = useState<string[]>([]);
+  const peek = usePeek(view);
   const generation = useRef(0);
+  const edgeTurn = useEffectEvent((direction: "next" | "previous") => { void turn(direction); });
+  const invalidateLookup = useEffectEvent(() => { generation.current++; });
   const checkpoint = useRef<() => void>(() => {});
   const anchor = useRef("");
   const repaginating = useRef(false);
@@ -136,6 +145,7 @@ export default function Reader({
   }, [syncNotice]);
   useEffect(() => {
     const back = () => {
+      setImage(undefined);
       dialog.current?.close();
       menu.current?.close();
     };
@@ -177,7 +187,9 @@ export default function Reader({
     if (!book || !host.current) return;
     let disposed = false;
     const locationKey = `tmw-local-cfi-${book.id ?? "legacy"}`;
-    let initialCfi = localStorage.getItem(locationKey);
+    const reopening = progressSession.current?.book === book;
+    if (!reopening) setJumps([]);
+    let initialCfi = (reopening && anchor.current) || localStorage.getItem(locationKey);
     // Keep held/failed navigation across foreground and presentation reopens.
     const progress: ProgressSession = progressSession.current?.book === book ? progressSession.current : {
       book, dirty: false, pendingCfi: "", syncedCfi: "", lastSubmitted: "",
@@ -321,7 +333,7 @@ export default function Reader({
         doc,
         fontSizeRef.current,
         instance.packaging?.metadata?.layout === "pre-paginated",
-        writing,
+        writing, typography,
       );
       applyReaderFurigana(doc, hideFurigana, instance.packaging?.metadata?.layout === "pre-paginated");
       applyReaderColors(doc, themeRef.current, instance.packaging?.metadata?.layout === "pre-paginated");
@@ -384,6 +396,9 @@ export default function Reader({
       }
       await instance.opened;
       if (disposed || !host.current) return;
+      const isFixed = instance.packaging?.metadata?.layout === "pre-paginated";
+      setFixed(isFixed);
+      host.current.parentElement!.style.padding = isFixed ? "0" : { narrow: "0", normal: "6px", wide: "18px" }[typography.margin];
       const rendition = instance.renderTo(host.current, { ...readerRenditionOptions(), ...(instance.packaging?.metadata?.layout !== "pre-paginated" ? { flow: "paginated", defaultDirection: "ltr", spread: "none" } : {}) });
       view.current = rendition;
       await rendition.started;
@@ -431,6 +446,13 @@ export default function Reader({
               return;
             if (disposed || (e.target as Node | null)?.nodeType !== 1) return;
             if ((e.target as Element).closest("a,button,input,textarea,select,rt,rp")) return;
+            const src = illustrationSource(e.target as Element);
+            if (src) {
+              generation.current++;
+              history.pushState({ ...history.state, tmwIllustration: true }, "");
+              setImage(src);
+              return;
+            }
             const caret = caretAt(doc, e.clientX, e.clientY);
             if (!caret) {
               // Chapter iframes can span many columns and be translated by epub.js.
@@ -441,7 +463,7 @@ export default function Reader({
                 const vertical = writing === "vertical-rl" && instance.packaging?.metadata?.layout !== "pre-paginated";
                 const offset = (frame?.left ?? pane.left) - pane.left;
                 const direction = edgePageTurn(begin.x + offset, e.clientX + offset, pane.width);
-                if (direction) void turn(vertical ? (direction === "next" ? "previous" : "next") : direction);
+                if (direction) edgeTurn(vertical ? (direction === "next" ? "previous" : "next") : direction);
               }
               return;
             }
@@ -540,7 +562,7 @@ export default function Reader({
       disposed = true;
       navigation.current = null;
       repaginating.current = false;
-      generation.current++;
+      invalidateLookup();
       observer?.disconnect();
       window.removeEventListener("resize", resize);
       clearTimeout(resizeTimer);
@@ -552,7 +574,7 @@ export default function Reader({
       view.current = null;
       instance.destroy();
     };
-  }, [book, writing, hideFurigana, resumeRevision]);
+  }, [book, writing, hideFurigana, typography, resumeRevision]);
   function changeFont(size: number) {
     activity.current?.invalidate();
     checkpoint.current();
@@ -637,12 +659,23 @@ export default function Reader({
       }
     }
   }
-  function jump(cfi: string) {
+  function jump(cfi: string, back = false) {
     const rendition = view.current;
-    if (!rendition) return;
+    if (!rendition || chapterPending || navigation.current || repaginating.current || progressSession.current?.opening) return;
+    checkpoint.current();
+    const from = anchor.current;
     activity.current?.invalidate();
     generation.current++;
-    void navigate(rendition, () => rendition.display(cfi)).catch(e => setError(String(e)));
+    dialog.current?.close();
+    setChapterPending(true);
+    void navigate(rendition, () => rendition.display(cfi)).then(() => {
+      if (view.current !== rendition) return;
+      if (back) setJumps(stack => stack.slice(0, -1));
+      else if (from && from !== anchor.current) setJumps(stack => [...stack.slice(-19), from]);
+      menu.current?.close();
+    }).catch(e => {
+      if (view.current === rendition) setError("Could not jump: " + String(e));
+    }).finally(() => { if (view.current === rendition) setChapterPending(false); });
   }
   async function savePassage(bookmark = false) {
     if (!book?.catalog || saving) return;
@@ -668,7 +701,9 @@ export default function Reader({
   }
   return (
     <section className="reader-screen" style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground }}>
-      <div ref={host} className="reader-host" aria-label="Book pages" />
+      <div style={{ height: "calc(100% - 52px)" }}>
+        <div ref={host} className="reader-host" aria-label="Book pages" />
+      </div>
       {(positionConflict || syncNotice) && <div className="reader-sync" role="status"
         style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground }}>
         {positionConflict ? <>
@@ -679,10 +714,16 @@ export default function Reader({
           </div>
         </> : syncNotice}
       </div>}
-      <nav style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground }} className="reader-page-bar" aria-label="Page navigation">
+      {image && <Illustration src={image} dismiss={() => {
+        setImage(undefined);
+        if (history.state?.tmwIllustration) history.back();
+      }} />}
+      <nav style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground,
+        gridTemplateColumns: hideFurigana && !fixed ? "1fr 1fr 1fr 1fr" : undefined }} className="reader-page-bar" aria-label="Page navigation">
         <button aria-label={writing === "vertical-rl" ? "Next page" : "Previous page"} disabled={!book} onClick={() => void turn(writing === "vertical-rl" ? "next" : "previous")}>
           {writing === "vertical-rl" ? "← Next" : "← Previous"}
         </button>
+        {hideFurigana && !fixed && <PeekButton {...peek} />}
         <button
           className="reader-menu-handle"
           aria-label="Open reader menu"
@@ -757,21 +798,10 @@ export default function Reader({
             {manualResult?.groups ? manualResult.groups.map((group, i) => <article key={i}><h3>{group.term} {group.reading}</h3>{group.matches.map(({ entry }, index) => <section key={index}><h4>{entry.provenance.title}</h4><DictionaryGlossary entry={entry} /></section>)}</article>) : manualResult?.entries.map((entry, i) => <article key={i}><h3>{entry.term} {entry.reading}</h3><p>{entry.definitions.join("; ")}</p></article>)}
             <DictionaryManager />
           </section>}
-          <ChapterPicker chapters={chapters} ready={chaptersReady} pending={chapterPending}
-            onJump={(href) => {
-              const rendition = view.current;
-              if (!rendition || chapterPending) return;
-              checkpoint.current();
-              activity.current?.invalidate();
-              generation.current++;
-              dialog.current?.close();
-              setChapterPending(true);
-              void navigate(rendition, () => rendition.display(href)).then(() => {
-                if (view.current === rendition) { checkpoint.current(); menu.current?.close(); }
-              }).catch((e) => {
-                if (view.current === rendition) setError(`Could not open chapter: ${String(e)}`);
-              }).finally(() => { if (view.current === rendition) setChapterPending(false); });
-            }} />
+          <ChapterPicker chapters={chapters} ready={chaptersReady} pending={chapterPending} onJump={jump} />
+          {!!jumps.length && <button className="control" disabled={chapterPending}
+            onClick={() => jump(jumps[jumps.length - 1], true)}>Jump back</button>}
+          {!fixed && <TypographyControls value={typography} change={value => { checkpoint.current(); setTypography(value); }} />}
           <label><input type="checkbox" checked={hideFurigana} onChange={(event) => { checkpoint.current(); localStorage.setItem(READER_FURIGANA_KEY, String(event.target.checked)); setHideFurigana(event.target.checked); }} /> Hide furigana</label>
           <label>Writing direction <select aria-label="Writing direction" value={writing} onChange={(event) => { checkpoint.current(); localStorage.setItem(READER_WRITING_KEY, event.target.value); setWriting(readerWriting(event.target.value)); }}><option value="horizontal-tb">Horizontal left to right</option><option value="vertical-rl">Vertical right to left</option></select></label>
           <label>Reading theme

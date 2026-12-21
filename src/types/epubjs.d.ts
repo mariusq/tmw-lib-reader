@@ -2,6 +2,7 @@ declare module "epubjs" {
   export type Location = { start?: { cfi?: string } };
   export type Rendition = {
     display: (target?: string) => Promise<void>;
+    resize: (width: number, height: number, cfi?: string) => void;
     next: () => Promise<void>;
     prev: () => Promise<void>;
     currentLocation: () => import("../features/reader/readerNavigation").PageLocation | undefined;

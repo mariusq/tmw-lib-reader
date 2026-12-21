@@ -42,7 +42,7 @@ export default function App() {
   }
   useEffect(() => {
     const back = () => {
-      if (history.state?.tmwLookup || history.state?.tmwReaderMenu) return;
+      if (history.state?.tmwIllustration || history.state?.tmwLookup || history.state?.tmwReaderMenu) return;
       const next = (history.state?.tmwTab ?? "home") as Tab;
       tabRef.current = next;
       setTab(next);
