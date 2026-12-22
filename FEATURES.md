@@ -16,6 +16,8 @@ these features are in `AGENTS.md`; update this file whenever behavior changes.
   responsive auto-fill grid (about 6 columns at 1280px), and its titles wrap to two
   lines. Covers lift slightly on hover. An available book shows a ▶ Read pill on
   hover or focus, which opens the reader at the saved position.
+- **Author link:** clicking an author on a library card shows all books by that author. It
+  replaces the current search and filters, and Back restores them.
 - **Search and filters:** search, reading status and sort share one labelled row.
   Search covers title, author, series, filenames, folders and tags, with Japanese,
   kana-reading and romaji matching (spaced or joined), but never book contents.
@@ -35,9 +37,15 @@ these features are in `AGENTS.md`; update this file whenever behavior changes.
   Covers controls whether covers are shown. A hidden, missing or broken cover is
   replaced by a generated cover: a stable colour gradient per title with the title
   text (written vertically for Japanese titles).
+- **Delete extra copies:** Settings → Duplicates finds AI-analyzed books with the same title,
+  author, series and volume, lists which copy stays (the largest file) and which go, and after a
+  confirmation moves all extra copies to the Windows Recycle Bin. Books of clearly different
+  length, unsure AI answers, and copies with reading data, tags, collections or corrections are kept.
 - **Duplicates:** exact normalized-title duplicates and candidate copies can be
   collapsed, keeping an available copy as the representative. Show all copies
   turns this off.
+- Back and Forward (buttons, Alt+Left/Right or the side buttons of a mouse) return to earlier
+  screens, searches, filters, series, books and AI reports, with the place in the list.
 
 ## Series
 
@@ -78,6 +86,9 @@ these features are in `AGENTS.md`; update this file whenever behavior changes.
   image references inside SVG wrappers. Standalone vector drawings stay on the page.
 - Jump back returns to earlier locations after chapter, passage or same-book
   history jumps. The last 20 jumps are kept while the book is open.
+- The desktop reader's top bar has Go to chapter, ✦ AI (Story so far, Chapter quiz), Aa (text size,
+  theme, direction, furigana, typography), More (passages, history, status, dictionary, shortcuts)
+  and Close. Peek and Jump back appear at the bottom when they can be used.
 - Desktop fullscreen (F11) hides the toolbars. Move the pointer to the top or
   bottom edge to reveal them. Escape dismisses overlays or exits fullscreen
   before closing the book. Press ? for shortcuts. Arrows follow reading direction,
@@ -116,16 +127,120 @@ these features are in `AGENTS.md`; update this file whenever behavior changes.
   tracker with a day strip, metrics and streaks.
 - Progress, passages, history and reading activity sync both ways with offline
   queues. Sync saved data now and Sync activity now trigger delivery manually.
+- AI reports made on the PC arrive with Refresh from PC and can be read offline: difficulty,
+  genres, domains, words with readings and definitions, and names with spoilers hidden. Books
+  show their difficulty and genres, and Filter & sort has a genre filter. Example sentences
+  and older reports stay on the PC.
+- **AI from the phone:** the PC does the work with its own AI tool and settings, over the private
+  connection, so the PC app must be running. Tap a word and choose Analyze with AI, ask follow-up
+  questions about the passage, open Story so far or Chapter quiz in the reader menu, or start a Quick or Full report
+  from a book in the library. A report continues on the PC if you close the phone app. This works for
+  books from the PC library, not for EPUBs opened directly on the phone.
+- The reader menu has a short first page: chapters, AI, Bookmark this page, and pages for text and theme,
+  saved passages, lookup history and the dictionary. Back returns to the menu.
+- Refresh from PC fetches only what changed since the last refresh.
 - A thumbnail cache with a size limit, and a recovery ZIP export.
 
 ## Settings (desktop)
 
-Settings has eight categories: General, Library Roots, Covers, Dictionaries,
+Settings has nine categories: General, Library Roots, Covers, Dictionaries, AI,
 Android connection, Backup & restore (standalone SQLite backups, restore with
 an automatic pre-restore backup), Maintenance (search-index rebuild) and Licenses.
 The interface is available in English and Japanese. General also picks the library
 color scheme: Dark (default), Pastel (trans-flag pastels), Pastel night, Matcha or
 Midnight; the reader keeps its own reading palette.
+
+AI connects to the user's own Claude Code or Codex (ChatGPT) command-line tool, with
+dropdowns for tool, model and effort. Send test prompt sends a short fixed message and shows
+the reply. The same choices are used for AI reports.
+
+## AI sentence analysis (desktop reader)
+
+Look up a word in the reader, then choose **Analyze with AI** in the popup or press
+Ctrl+Enter. The AI translates and explains the sentence the word is in, then the word itself:
+dictionary form, reading, type and meaning here. It can also cover the context and left-out
+subjects, a part-by-part breakdown, grammar, and nuance with similar words.
+
+- The answer appears while it is being written and can be cancelled. It is kept while the
+  book is open, so opening the same word again sends nothing. It is not saved.
+- The AI gets the sentence, its neighbours in the same chapter, the book's own furigana, the
+  title and author, and matching names from an earlier Full report.
+- Settings → AI has separate choices for this: tool, model and effort, the number of sentences
+  before (default 10, up to 50) and after (default 2, up to 10), the language of the
+  explanations (English, Japanese or Norwegian), which parts to include, and your level or
+  wishes. The default is Claude Sonnet with low effort, for a quick answer.
+- It works while a book report or AI scan is running. A new sentence replaces an unfinished one.
+- Below a finished analysis you can ask your own questions about the passage. The AI gets the
+  same passage, its explanation and your earlier questions about it (the last 10).
+
+## Story so far (desktop reader)
+
+**Story so far** in the reader reminds you what has happened after a break: what was going on just
+before this page, the story in short paragraphs, the people, and what is still open.
+
+- The AI gets the text before the start of the current page and nothing after it, and is told
+  not to use what it may know about the book. If your place cannot be read, nothing is sent.
+- It is sent only when you choose Write recap. Far into a long book it uses about as much of
+  your plan as a Full report. It covers this book only, not earlier volumes.
+- It uses the tool, model, effort, language and wishes chosen for sentence analysis. The recap
+  is kept while the book is open and is not saved. Other AI features can run meanwhile.
+- It is not available for manga and other fixed-layout or image books.
+
+## Chapter quiz
+
+A quick multiple-choice check of whether you understood what you read, from easy to hard. There is
+no score, nothing is saved, and "I don't know" is always an answer.
+
+- When you turn the page into a new chapter, the reader offers a quiz about the chapter you just
+  finished. The offer can be turned off under Settings → AI, and nothing is sent until you accept.
+- ✦ AI → Chapter quiz can be used at any time. Choose this chapter up to your page, the previous
+  chapter, everything up to your page, or from a chapter you pick up to your page, and how many
+  questions (up to 20). The usual number is set under Settings → AI (5 at first).
+- After each answer you see the right one, why it is right, and usually the sentence that shows it.
+- Text after the current page is never sent. Chapters come from the book's table of contents.
+- It uses the tool, model, effort, language and wishes chosen for sentence analysis.
+- On the phone it is under Menu → Chapter quiz, for books from the PC library. The PC makes the quiz, so
+  the PC app must be running. The offer and the usual number of questions are set in the phone's Settings.
+- It is not available for manga and other fixed-layout or image books, or for very short chapters.
+
+## AI book reports (desktop)
+
+Book Details can analyze a book with the chosen AI. **Quick** sends a few excerpts and
+gives difficulty (1–10), genres and vocabulary domains; the AI may ask for up to two more
+samples. **Full** sends the whole text and adds names and a vocabulary list (at most 300 words, or 50–500 as set under Settings → AI) with
+definitions in English, Japanese (monolingual) or Norwegian, chosen beforehand. One request
+runs at a time and can be cancelled; it continues if Book Details is closed.
+
+- The report page has Overview, Vocabulary, Names and History. Vocabulary can be filtered
+  by domain, searched and sorted, and clicking a word shows sentences from the book.
+- Another definition language needs a new Full report. Older reports keep any definitions
+  they already have.
+- Both kinds also suggest a clean title, author, series and volume, using the file name,
+  folder and titles of related books. Book Details shows each value now and as suggested;
+  only ticked values are used, and Undo AI details removes them. Your own corrections
+  always win. It warns when another book already has that volume number in the series.
+- Manga and other image books get a Quick report from their first 3 pages, sent as images.
+  This is mainly for reading the title, volume and author from the cover and title page.
+  Difficulty is then an estimate, and the report says so. Full is not available for them.
+- Every report labels the book **Manga** or **Book**. The label shows on library cards and in the
+  report, and Filter & sort can show only one kind. Books without a report have no label.
+- Library → AI scan makes Quick reports for a chosen number of books without one (up to 1,000),
+  with the same tool, model and effort choices. After a warning it overwrites title, author,
+  series and volume with the AI's; your own corrections are kept. It runs in the background,
+  shows each change, and can be stopped, or undone for one book or the whole scan. Books at once
+  (1–5, default 3) makes it faster; books by one author or in one series still go one at a time.
+- Titles, authors, series and volumes from EPUBs and AI use one standard form (single spaces,
+  half-width numbers, 野村美月 instead of 野村 美月, "Series 8" instead of "Series(8)"). Corrections
+  you typed are never reformatted.
+- While a report runs, Book Details lists each step with its time, how much of the answer has
+  arrived and when there was last any activity. The AI's text itself is not shown, to avoid spoilers.
+- When a report finishes, Book Details shows once how many tokens it used. This is not saved.
+- Failed requests are logged with the tool, model, effort, time and word counts.
+- Words that do not occur in the book are left out, and readings that differ from the
+  book's furigana or the imported dictionaries are marked "check reading".
+- Reruns keep older reports. History can view, delete or move one to the top; the top
+  report is the one shown and used by the library's genre filter.
+- Spoilers in Names are hidden until switched on.
 
 ---
 
@@ -250,5 +365,5 @@ Planned earlier and done only when requested:
 
 The following were considered and left out because they conflict with
 AGENTS.md: full-text search of book content, cloud sync or accounts,
-flashcards/SRS/mastery scores, OCR, and anything that writes into source
+flashcards/SRS/mastery scores, and anything that writes into source
 folders.

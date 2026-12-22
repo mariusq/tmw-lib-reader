@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { GeneratedCover } from "./GeneratedCover";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { AiReportSection, type ReportPlace } from "./AiReport";
+import { HistoryButtons } from "./HistoryButtons";
 import { ReadingStatus } from "./ReadingStatus";
 import { EpubReader } from "../features/reader/EpubReader";
 
@@ -36,6 +38,7 @@ type Details = {
   effectiveVolume: string;
   effectiveCoverPath: string | null;
   overrideValues: Override;
+  aiValues?: Pick<Override, "title" | "creator" | "seriesName" | "volumeLabel">;
   tags: [number, string][];
 };
 type FolderGroup = {
@@ -64,10 +67,19 @@ export function BookDetailsPanel({
   bookId,
   onClose,
   onSaved,
+  onGenre,
+  report,
+  onReport,
+  confirmLeaveRef,
 }: {
   bookId: number;
+  report?: ReportPlace | null;
+  onReport?: (place: ReportPlace | null) => void;
+  /** Lets Back and Forward ask before unsaved corrections are lost. */
+  confirmLeaveRef?: React.RefObject<(() => boolean) | null>;
   onClose: () => void;
   onSaved: () => void;
+  onGenre?: (id: number) => void;
 }) {
   const [details, setDetails] = useState<Details | null>(null);
   const [values, setValues] = useState<Override | null>(null);
@@ -84,6 +96,7 @@ export function BookDetailsPanel({
       invoke<Details | null>("get_book_details", { bookId }),
       invoke<FolderGroup | null>("get_folder_group", { bookId }),
     ]);
+    if (!result) setError("This book is no longer in the library.");
     setDetails(result);
     setValues(result?.overrideValues ?? null);
     setTagText(result?.tags.map(([, name]) => name).join(", ") ?? "");
@@ -98,15 +111,30 @@ export function BookDetailsPanel({
     // `refresh` is scoped to this selected record; repeating it on every render would loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId]);
+  // AI details change what is shown, but must not discard corrections being typed.
+  const aiChanged = () => {
+    void invoke<Details | null>("get_book_details", { bookId })
+      .then((result) => { if (result) setDetails(result); })
+      .catch((reason) => setError(String(reason)));
+    onSaved();
+  };
   // Escape and backdrop clicks close the panel, but never silently discard unsaved corrections.
   const dirty =
     !!details &&
     !!values &&
     (JSON.stringify(values) !== JSON.stringify(details.overrideValues) ||
       tagText !== details.tags.map(([, name]) => name).join(", "));
+  const mayLeave = () => !dirty || window.confirm("Discard unsaved corrections?");
   const requestClose = () => {
-    if (!dirty || window.confirm("Discard unsaved corrections?")) onClose();
+    if (mayLeave()) onClose();
   };
+  useEffect(() => {
+    if (!confirmLeaveRef) return;
+    confirmLeaveRef.current = mayLeave;
+    return () => {
+      confirmLeaveRef.current = null;
+    };
+  });
   useEffect(() => {
     if (reading) return;
     const onKey = (event: KeyboardEvent) => {
@@ -120,14 +148,19 @@ export function BookDetailsPanel({
       <>
         <div className="detail-backdrop" aria-hidden="true" onClick={onClose} />
         <aside className="detail-panel">
-          <button className="text-stone-400" onClick={onClose}>
-            × Close
-          </button>
-          <p className="mt-6 text-stone-400">Loading book details…</p>
+          <div className="flex items-center justify-between gap-3">
+            <HistoryButtons />
+            <button className="text-stone-400" onClick={onClose}>
+              × Close
+            </button>
+          </div>
+          <p className="mt-6 text-stone-400">{error ?? "Loading book details…"}</p>
         </aside>
       </>
     );
   if (reading) return <EpubReader bookId={bookId} onClose={() => { setReading(false); onSaved(); }} />;
+  const aiValue = (key: keyof Override) =>
+    key === "coverPath" || key === "notes" ? null : details.aiValues?.[key];
   const save = async () => {
     try {
       await invoke("save_book_overrides", { bookId, values });
@@ -194,6 +227,7 @@ export function BookDetailsPanel({
     <>
     <div className="detail-backdrop" aria-hidden="true" onClick={requestClose} />
     <aside className="detail-panel" aria-label="Book details">
+      <div className="mb-4"><HistoryButtons /></div>
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-amber-300">
@@ -246,6 +280,21 @@ export function BookDetailsPanel({
         </div>
       </div>
       <section className="mt-5"><ReadingStatus bookId={bookId} onChanged={onSaved} /></section>
+      <AiReportSection
+        bookId={bookId}
+        title={details.effectiveTitle}
+        metadata={{
+          effective: { title: details.effectiveTitle, creator: details.effectiveCreator, seriesName: details.effectiveSeries, volumeLabel: details.effectiveVolume },
+          corrected: details.overrideValues,
+          accepted: details.aiValues ?? { title: null, creator: null, seriesName: null, volumeLabel: null },
+        }}
+        onChanged={aiChanged}
+        place={report}
+        onPlace={onReport}
+        onGenre={(id) => {
+          if (mayLeave()) onGenre?.(id);
+        }}
+      />
       <section className="mt-7">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold">Your corrections</h2>
@@ -273,7 +322,7 @@ export function BookDetailsPanel({
             <input
               className="control mt-1"
               value={values[key] ?? ""}
-              placeholder={`Discovered: ${details.book[discovered] || "—"}`}
+              placeholder={aiValue(key) ? `From AI: ${aiValue(key)}` : `Discovered: ${details.book[discovered] || "—"}`}
               onChange={(e) => setValues({ ...values, [key]: e.target.value || null })}
             />
           </label>

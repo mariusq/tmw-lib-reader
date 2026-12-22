@@ -51,8 +51,8 @@ mod protocol_tests {
             file_size: 123, modified_time: 1,
         }).unwrap();
         db.save_extracted_metadata(book.book_id, &crate::models::book::ExtractedBookMetadata {
-            title: Some(candidate["title"].as_str().unwrap().into()),
-            creator: Some(candidate["author"].as_str().unwrap().into()),
+            title: Some(crate::services::catalog_text::tidy(candidate["title"].as_str().unwrap())),
+            creator: Some(crate::services::catalog_text::tidy_author(candidate["author"].as_str().unwrap())),
             ..Default::default()
         }).unwrap();
         // Paths are metadata only: this fixture never opens a source EPUB.
@@ -66,6 +66,35 @@ mod protocol_tests {
         let delta = reader.catalog_page(cursor(None, None, 0, "".into(), true)).unwrap();
         assert_eq!(delta["items"].as_array().unwrap().len(), 1);
         assert!(reader.connection.lock().unwrap().execute("DELETE FROM books", []).is_err());
+    }
+    #[test]
+    #[ignore = "opt-in; set TMW_SYNC_BENCHMARK_CATALOG to a copy of a catalog"]
+    fn sync_large_catalog_benchmark() {
+        let path = std::path::PathBuf::from(std::env::var("TMW_SYNC_BENCHMARK_CATALOG").unwrap());
+        // Restarting the app must not mark books as changed.
+        let changed = || {
+            let db = Database::open(&path).unwrap();
+            let revision: i64 = db.connection.lock().unwrap().query_row("SELECT revision FROM companion_revision", [], |row| row.get(0)).unwrap();
+            revision
+        };
+        assert_eq!(changed(), changed());
+        // First a new connection for every page, then one connection for all pages.
+        for shared in [false, true] {
+            let mut reader = Database::open_api_reader(&path).unwrap();
+            let started = std::time::Instant::now();
+            let (mut epoch, mut revision, mut after, mut bytes, pages) = (None, None, String::new(), 0, 20);
+            for _ in 0..pages {
+                if !shared {
+                    reader = Database::open_api_reader(&path).unwrap();
+                }
+                let page = reader.catalog_page(cursor(epoch.take(), revision, 0, after, false)).unwrap();
+                bytes += page.to_string().len();
+                epoch = page["epoch"].as_str().map(str::to_owned);
+                revision = page["revision"].as_i64();
+                after = page["next"].as_str().unwrap().into();
+            }
+            eprintln!("shared={shared}: {} ms per page, {} bytes per page", started.elapsed().as_millis() / pages, bytes as u128 / pages);
+        }
     }
     #[test]
     fn revisions_pages_tombstones_and_rollback_are_consistent() {
@@ -88,6 +117,9 @@ mod protocol_tests {
             })
             .unwrap();
         }
+        // The first start completes the search index, which changes every book.
+        drop(db);
+        let db = Database::open(&temp.path().join("catalog.sqlite3")).unwrap();
         let first = db
             .catalog_page(cursor(None, None, 0, "".into(), false))
             .unwrap();
@@ -104,6 +136,11 @@ mod protocol_tests {
             ))
             .unwrap();
         assert_eq!(second["items"].as_array().unwrap().len(), 14);
+        // A restarted app goes on where the phone was, instead of sending everything again.
+        drop(db);
+        let db = Database::open(&temp.path().join("catalog.sqlite3")).unwrap();
+        let unchanged = db.catalog_page(cursor(Some(epoch.clone()), None, rev, "".into(), true)).unwrap();
+        assert!(unchanged["items"].as_array().unwrap().is_empty());
         assert!(second["next"].is_null());
         {
             let mut conn = db.connection.lock().unwrap();
@@ -164,11 +201,31 @@ pub fn cover_key(path: &str) -> Option<String> {
         Sha256::digest(format!("{path}:{}:{stamp}", m.len()).as_bytes())
     ))
 }
+/// Increase it when the rows below are built differently, or a phone keeps its old ones.
+const ROW_FORMAT: u32 = 1;
 impl Database {
+    /// API readers have their own connection, so they cannot see the UI's temporary proposal
+    /// tables. Only catalog requests need them; the catalog itself stays read-only.
+    pub fn prepare_proposals(&self) -> rusqlite::Result<()> {
+        let mut c = self.connection.lock().unwrap();
+        for (table, initialize) in [
+            ("series_candidates", super::series::initialize as fn(&mut Connection) -> rusqlite::Result<()>),
+            ("duplicate_candidates", super::duplicates::initialize),
+        ] {
+            let exists: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                initialize(&mut c)?;
+            }
+        }
+        Ok(())
+    }
     /// A short read transaction freezes each page. Subsequent pages must observe
     /// the same revision; never silently page across concurrent catalog writes.
     pub fn catalog_page(&self, q: CatalogCursor) -> Result<Value, &'static str> {
-        static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         if q.since < 0
             || !(q.after.is_empty() || q.after.len() == 32)
             || !q.after.bytes().all(|b| b.is_ascii_hexdigit())
@@ -185,17 +242,8 @@ impl Database {
         {
             return Err("restart_snapshot");
         }
+        self.prepare_proposals().map_err(|_| "catalog_busy")?;
         let mut c = self.connection.lock().unwrap();
-        // API readers have their own connection, so they cannot see the UI's
-        // temporary proposal index. Initialize only for catalog requests; the
-        // persistent catalog remains read-only on these connections.
-        let has_series_index: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='series_candidates')",
-            [], |row| row.get(0),
-        ).map_err(|_| "catalog_busy")?;
-        if !has_series_index {
-            super::series::initialize(&mut c).map_err(|_| "catalog_busy")?;
-        }
         let tx = c.transaction().map_err(|_| "catalog_busy")?;
         let (rev, floor, epoch): (i64, i64, String) = tx
             .query_row(
@@ -204,11 +252,8 @@ impl Database {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(|_| "catalog_busy")?;
-        let epoch = format!(
-            "{}-{}",
-            epoch,
-            SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string())
-        );
+        // Lasts over restarts of the app, so that the phone keeps getting only the changes.
+        let epoch = format!("{epoch}-{ROW_FORMAT}");
         if q.epoch.as_ref().is_some_and(|e| e != &epoch)
             || q.revision.is_some_and(|r| r != rev)
             || q.since > rev
@@ -240,10 +285,10 @@ impl Database {
                 .map_err(|_| "catalog_busy")?;
             if let Some(id) = id {
                 let mut stmt=tx.prepare("SELECT
-                 COALESCE(NULLIF(o.title,''),NULLIF(b.discovered_title,''),CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END) AS title,
-                 COALESCE(NULLIF(o.creator,''),b.discovered_creator,'') AS creator,
-                 COALESCE(NULLIF(o.series_name,''),b.discovered_series,'') AS series,
-                 COALESCE(NULLIF(o.volume_label,''),b.discovered_series_index,'') AS volume,
+                 COALESCE(NULLIF(o.title,''),am.title,NULLIF(b.discovered_title,''),CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END) AS title,
+                 COALESCE(NULLIF(o.creator,''),am.creator,b.discovered_creator,'') AS creator,
+                 COALESCE(NULLIF(o.series_name,''),am.series_name,b.discovered_series,'') AS series,
+                 COALESCE(NULLIF(o.volume_label,''),am.volume_label,b.discovered_series_index,'') AS volume,
                  b.discovered_language AS language,b.discovered_identifier AS identifier,
                  b.file_name AS fileName,b.file_size AS bytes,b.modified_time AS modified,
                  b.created_at AS dateAdded,b.reading_status AS readingStatus,b.completed_at AS completedAt,
@@ -255,7 +300,7 @@ impl Database {
                  COALESCE(NULLIF(o.cover_path,''),b.discovered_cover_path) AS coverPath,
                  COALESCE(d.title_normalized,'')||' '||COALESCE(d.creator_normalized,'')||' '||COALESCE(d.series_normalized,'')||' '||COALESCE(d.file_name_normalized,'')||' '||COALESCE(d.parent_folder_normalized,'')||' '||COALESCE(d.tags_normalized,'')||' '||COALESCE(d.title_reading,'')||' '||COALESCE(d.creator_reading,'')||' '||COALESCE(d.series_reading,'')||' '||COALESCE(d.file_name_reading,'')||' '||COALESCE(d.aliases_normalized,'')||' '||COALESCE(d.title_romaji,'')||' '||COALESCE(d.creator_romaji,'')||' '||COALESCE(d.series_romaji,'')||' '||COALESCE(d.file_name_romaji,'')||' '||COALESCE(d.aliases_romaji,'') AS search,
                  b.library_root_id AS rootId
-                 FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN book_search_documents d ON d.book_id=b.id LEFT JOIN book_reading_overrides ro ON ro.book_id=b.id WHERE b.id=?1").map_err(|_|"catalog_busy")?;
+                 FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id LEFT JOIN book_search_documents d ON d.book_id=b.id LEFT JOIN book_reading_overrides ro ON ro.book_id=b.id WHERE b.id=?1").map_err(|_|"catalog_busy")?;
                 let names = stmt
                     .column_names()
                     .iter()

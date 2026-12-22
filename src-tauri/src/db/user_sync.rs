@@ -35,6 +35,7 @@ fn identifier(s: &str) -> bool {
 }
 #[cfg(test)]
 pub fn remove_test_schema(c: &Connection) {
+    c.execute_batch("DROP TABLE IF EXISTS activity_sync_state; DROP TABLE IF EXISTS activity_events; DROP TABLE IF EXISTS activity_time_coverage; DROP TABLE IF EXISTS activity_reset_receipts;").unwrap();
     c.execute_batch("DROP TRIGGER IF EXISTS companion_history_insert; DROP TRIGGER IF EXISTS companion_history_update; DROP TRIGGER IF EXISTS companion_history_synced_insert; DROP TRIGGER IF EXISTS companion_history_delete; DROP TABLE IF EXISTS companion_history_tombstones; DROP INDEX IF EXISTS lookup_history_sync_id; ALTER TABLE lookup_history DROP COLUMN sync_id; ALTER TABLE lookup_history DROP COLUMN public_book_id; ALTER TABLE lookup_history DROP COLUMN content_version; ALTER TABLE lookup_history DROP COLUMN dictionary_id; ALTER TABLE lookup_history DROP COLUMN dictionary_entry_id; ALTER TABLE lookup_history DROP COLUMN dictionary_label;").unwrap();
     c.execute_batch("DROP TRIGGER companion_progress_insert; DROP TRIGGER companion_progress_update; DROP TRIGGER companion_passage_insert; DROP TRIGGER companion_passage_update; DROP TRIGGER companion_passage_delete; DROP TABLE companion_content_versions; DROP TABLE companion_user_changes; DROP TABLE companion_user_receipts; DROP TABLE companion_user_devices; DROP TABLE companion_passage_tombstones; DROP INDEX saved_passages_sync_id; ALTER TABLE saved_passages DROP COLUMN sync_id; ALTER TABLE saved_passages DROP COLUMN content_version; ALTER TABLE reading_progress DROP COLUMN content_version;").unwrap();
 }

@@ -23,7 +23,7 @@ mod tests {
             reading_status: Some("want".into()),
             library_root_id: None,
             tag_id: None,
-            collection_id: None,
+            collection_id: None, genre_id: None, book_format: None, author: None,
             needs_metadata: false,
             hide_duplicate_titles: false, duplicate_filtering: None,
             query: String::new(),

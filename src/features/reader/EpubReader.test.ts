@@ -37,6 +37,40 @@ describe("reader page navigation", () => {
     expect(nextSection).toHaveBeenCalledExactlyOnceWith(4);
   });
 
+  it("recovers when only the page number rises at the end of a vertical file", async () => {
+    const at = (start: number): PageLocation => ({
+      start: { index: 0, cfi: "start", displayed: { page: start, total: 4 } }, end: { index: 0, cfi: "end", displayed: { page: start + 1, total: 4 } },
+    });
+    const turn = async (from: number) => {
+      let location = at(from);
+      const nextSection = vi.fn(async () => {});
+      await turnReaderPage({ next: async () => { location = at(from + 1); }, prev: async () => {} }, "next", { location: () => location, nextSection, settle: async () => {} });
+      return nextSection.mock.calls.length;
+    };
+    expect(await turn(4)).toBe(1);
+    // An image that looks the same on both pages is not the end.
+    expect(await turn(3)).toBe(0);
+  });
+
+  it("shows the last page of a file on a screen that rounds scroll positions", async () => {
+    let left = 0;
+    // Like epub.js on a pixel ratio of 0.8, with a file of seven pages.
+    const container = { get scrollLeft() { return left; }, set scrollLeft(value: number) { left = Math.max(0, Math.round(value / 1.25) * 1.25); } };
+    let files = 0;
+    const view = {
+      manager: { isPaginated: true, settings: { axis: "horizontal", direction: "ltr" }, layout: { delta: 363 }, container },
+      next: async () => { if (left + 363 + 363 <= 7 * 363) container.scrollLeft += 363; else files++; },
+      prev: async () => {},
+    };
+    for (let page = 1; page < 7; page++) {
+      await turnReaderPage(view, "next");
+      expect(Math.abs(left - page * 363)).toBeLessThan(2);
+    }
+    expect(files).toBe(0);
+    await turnReaderPage(view, "next");
+    expect(files).toBe(1);
+  });
+
   it("never jumps from a stuck interior page or an unknown location", async () => {
     const view = { next: vi.fn(async () => {}), prev: vi.fn(async () => {}) };
     const nextSection = vi.fn(async () => {});

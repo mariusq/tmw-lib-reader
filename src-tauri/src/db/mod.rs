@@ -1,4 +1,6 @@
 pub mod activity;
+pub mod ai_metadata;
+pub mod ai_reports;
 pub(crate) mod activity_sync;
 #[cfg(test)] mod activity_sync_tests;
 pub(crate) mod companion;
@@ -7,6 +9,7 @@ pub mod history;
 mod passages;
 pub mod reader_position;
 mod duplicates;
+pub mod extra_copies;
 pub mod series;
 pub mod shelves;
 
@@ -58,6 +61,19 @@ pub struct Database {
     connection: Mutex<Connection>,
 }
 
+/// Removes books with everything that belongs to them, and tells the phone.
+fn remove_book_rows(transaction: &rusqlite::Transaction, ids: &[i64]) -> rusqlite::Result<()> {
+    let ids = serde_json::to_string(ids).expect("numbers are valid JSON");
+    // Record the public identities before foreign-key cascades remove them.
+    transaction.execute("UPDATE companion_revision SET revision=revision+1", [])?;
+    transaction.execute("INSERT INTO companion_changes SELECT public_id,(SELECT revision FROM companion_revision) FROM companion_books WHERE book_id IN (SELECT value FROM json_each(?1)) ON CONFLICT(public_id) DO UPDATE SET revision=excluded.revision", [&ids])?;
+    // Passage delete triggers need the identity too, so run them before deleting books.
+    transaction.execute("DELETE FROM saved_passages WHERE book_id IN (SELECT value FROM json_each(?1))", [&ids])?;
+    transaction.execute("DELETE FROM book_search_fts WHERE book_id IN (SELECT value FROM json_each(?1))", [&ids])?;
+    transaction.execute("DELETE FROM books WHERE id IN (SELECT value FROM json_each(?1))", [&ids])?;
+    Ok(())
+}
+
 impl Database {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let startup_started = std::time::Instant::now();
@@ -67,7 +83,7 @@ impl Database {
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         }
         let mut connection = Connection::open(path)?;
-        configure_connection(&connection)?;
+        configure_connection(&mut connection)?;
         duplicates::initialize(&mut connection)?;
         series::initialize(&mut connection)?;
         let search_schema_changed = run_migrations(&mut connection)?;
@@ -131,13 +147,7 @@ impl Database {
     pub fn remove_book(&self, id: i64) -> rusqlite::Result<()> {
         let mut connection = self.connection.lock().expect("database mutex poisoned");
         let transaction = connection.transaction()?;
-        // Record the public identity before foreign-key cascades remove it.
-        transaction.execute("UPDATE companion_revision SET revision=revision+1", [])?;
-        transaction.execute("INSERT INTO companion_changes SELECT public_id,(SELECT revision FROM companion_revision) FROM companion_books WHERE book_id=?1 ON CONFLICT(public_id) DO UPDATE SET revision=excluded.revision", [id])?;
-        // Passage delete triggers need the identity too, so run them before deleting books.
-        transaction.execute("DELETE FROM saved_passages WHERE book_id=?1", [id])?;
-        transaction.execute("DELETE FROM book_search_fts WHERE book_id=?1", [id])?;
-        transaction.execute("DELETE FROM books WHERE id=?1", [id])?;
+        remove_book_rows(&transaction, &[id])?;
         transaction.commit()
     }
 
@@ -234,7 +244,7 @@ impl Database {
             path,
             None::<fn(rusqlite::backup::Progress)>,
         )?;
-        configure_connection(&connection)?;
+        configure_connection(&mut connection)?;
         let search_schema_changed = run_migrations(&mut connection)?;
         if search_schema_changed || !search_index_is_complete(&connection)? {
             rebuild_search_index(&mut connection, None, |_| {})?;
@@ -290,7 +300,8 @@ impl Database {
                 if let Some((id, size, modified, status)) = existing {
                     if size == book.file_size
                         && modified == book.modified_time
-                        && status != "unavailable"
+                        // Pending books were never read, for example after a cancelled scan.
+                        && !matches!(status.as_str(), "unavailable" | "pending")
                     {
                         results.push(ScanUpsert {
                             book_id: id,
@@ -363,24 +374,30 @@ impl Database {
         ).optional()?.unwrap_or_default();
         let tags = connection.prepare("SELECT t.id, t.name FROM tags t JOIN book_tags bt ON bt.tag_id=t.id WHERE bt.book_id=?1 ORDER BY t.name COLLATE NOCASE")?
             .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let ai_values = ai_metadata::accepted(&connection, id)?;
         let fallback = filename_fallback(&book.file_name);
         Ok(Some(BookDetails {
             effective_title: nonempty(&override_values.title)
+                .or(nonempty(&ai_values.title))
                 .or(nonempty(&book.discovered_title))
                 .unwrap_or(fallback),
             effective_creator: nonempty(&override_values.creator)
+                .or(nonempty(&ai_values.creator))
                 .or(nonempty(&book.discovered_creator))
                 .unwrap_or_default(),
             effective_series: nonempty(&override_values.series_name)
+                .or(nonempty(&ai_values.series_name))
                 .or(nonempty(&book.discovered_series))
                 .unwrap_or_default(),
             effective_volume: nonempty(&override_values.volume_label)
+                .or(nonempty(&ai_values.volume_label))
                 .or(nonempty(&book.discovered_series_index))
                 .unwrap_or_default(),
             effective_cover_path: nonempty(&override_values.cover_path)
                 .or(book.discovered_cover_path.clone()),
             book,
             override_values,
+            ai_values,
             tags,
         }))
     }
@@ -392,7 +409,7 @@ impl Database {
             None => return Ok(None),
         };
         let title: String = connection.query_row(
-            "SELECT COALESCE(NULLIF(o.title,''), NULLIF(b.discovered_title,''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END) FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id WHERE b.id=?1",
+            "SELECT COALESCE(NULLIF(o.title,''),am.title, NULLIF(b.discovered_title,''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END) FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id WHERE b.id=?1",
             [id], |row| row.get(0),
         )?;
         Ok(Some(ReaderBook {
@@ -433,14 +450,14 @@ impl Database {
     pub fn resume_books(&self, available_only: bool) -> rusqlite::Result<Vec<ResumeBook>> {
         let connection = self.connection.lock().expect("database mutex poisoned");
         let sql = format!("SELECT b.id,
-            COALESCE(NULLIF(o.title,''),NULLIF(b.discovered_title,''),b.file_name),
-            COALESCE(NULLIF(o.creator,''),NULLIF(b.discovered_creator,''),''),
+            COALESCE(NULLIF(o.title,''),am.title,NULLIF(b.discovered_title,''),b.file_name),
+            COALESCE(NULLIF(o.creator,''),am.creator,NULLIF(b.discovered_creator,''),''),
             COALESCE(NULLIF(o.cover_path,''),b.discovered_cover_path),
             rr.last_read_at, EXISTS(SELECT 1 FROM reading_progress p WHERE p.book_id=b.id AND p.location_cfi<>''),
             b.extraction_status<>'unavailable'
             FROM reader_resume rr JOIN books b ON b.id=rr.book_id
             JOIN library_roots r ON r.id=b.library_root_id
-            LEFT JOIN book_overrides o ON o.book_id=b.id
+            LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id
             WHERE rr.finished=0 AND b.reading_status NOT IN ('paused','finished') {}
             ORDER BY rr.last_read_at DESC,rr.book_id DESC LIMIT {}",
             if available_only { "AND b.extraction_status<>'unavailable'" } else { "" },
@@ -757,11 +774,11 @@ impl Database {
             .map(|value| format!("\"{}\"", value.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let proposal_search = format!("SELECT sb.id FROM series_candidates sc JOIN books sb ON sb.file_path=sc.path LEFT JOIN book_overrides so ON so.book_id=sb.id
+        let proposal_search = format!("SELECT sb.id FROM series_candidates sc JOIN books sb ON sb.file_path=sc.path LEFT JOIN book_overrides so ON so.book_id=sb.id LEFT JOIN ai_book_metadata sam ON sam.book_id=sb.id
             WHERE sc.confidence<={series_confidence} AND instr(lower(sc.normalized_name),lower(?5))>0
-            AND sc.title=COALESCE(NULLIF(so.title,''),NULLIF(sb.discovered_title,''),sb.file_name)
-            AND sc.author=COALESCE(NULLIF(so.creator,''),sb.discovered_creator,'')
-            AND COALESCE(NULLIF(so.series_name,''),sb.discovered_series,'')=''");
+            AND sc.title=COALESCE(NULLIF(so.title,''),sam.title,NULLIF(sb.discovered_title,''),sb.file_name)
+            AND sc.author=COALESCE(NULLIF(so.creator,''),sam.creator,sb.discovered_creator,'')
+            AND COALESCE(NULLIF(so.series_name,''),sam.series_name,sb.discovered_series,'')=''");
         let search_join = if use_fts {
             format!("JOIN (SELECT book_id FROM book_search_fts WHERE book_search_fts MATCH ?10 UNION {proposal_search}) matched ON matched.book_id=b.id")
         } else {
@@ -796,23 +813,36 @@ impl Database {
         let rank_order = if query.is_empty() {
             ""
         } else {
-            "CASE WHEN (NULLIF(o.title,'') IS NOT NULL OR NULLIF(b.discovered_title,'') IS NOT NULL) AND d.title_normalized=?5 THEN 0 WHEN (NULLIF(o.title,'') IS NOT NULL OR NULLIF(b.discovered_title,'') IS NOT NULL) AND d.title_normalized LIKE ?5 || '%' THEN 1 WHEN d.title_reading=?5 OR replace(d.title_romaji, ' ', '')=?6 THEN 2 WHEN d.title_reading LIKE ?5 || '%' OR replace(d.title_romaji, ' ', '') LIKE ?6 || '%' THEN 3 WHEN replace(d.title_romaji, ' ', '') LIKE '%' || ?6 || '%' THEN 4 ELSE 5 END, "
+            "CASE WHEN (NULLIF(o.title,'') IS NOT NULL OR am.title IS NOT NULL OR NULLIF(b.discovered_title,'') IS NOT NULL) AND d.title_normalized=?5 THEN 0 WHEN (NULLIF(o.title,'') IS NOT NULL OR am.title IS NOT NULL OR NULLIF(b.discovered_title,'') IS NOT NULL) AND d.title_normalized LIKE ?5 || '%' THEN 1 WHEN d.title_reading=?5 OR replace(d.title_romaji, ' ', '')=?6 THEN 2 WHEN d.title_reading LIKE ?5 || '%' OR replace(d.title_romaji, ' ', '') LIKE ?6 || '%' THEN 3 WHEN replace(d.title_romaji, ' ', '') LIKE '%' || ?6 || '%' THEN 4 ELSE 5 END, "
         };
         let status_predicate = if request.reading_status.is_some() {
             "b.reading_status=?9"
         } else {
             "?9 IS NULL"
         };
+        let genre_predicate = request.genre_id.map_or(String::new(), |id| {
+            format!("AND EXISTS (SELECT 1 FROM ai_report_genres rg JOIN ai_reports ar ON ar.id=rg.report_id WHERE rg.genre_id={id} AND ar.book_id=b.id AND ar.position=(SELECT MAX(position) FROM ai_reports WHERE book_id=b.id))")
+        });
+        // The series view cuts this query at its first ORDER BY, so nothing before may use one.
+        let format_predicate = match request.book_format.as_deref() {
+            None => "",
+            Some("manga") => "AND (SELECT ar.format FROM ai_reports ar WHERE ar.book_id=b.id AND ar.position=(SELECT MAX(position) FROM ai_reports WHERE book_id=b.id))='manga'",
+            Some("book") => "AND (SELECT ar.format FROM ai_reports ar WHERE ar.book_id=b.id AND ar.position=(SELECT MAX(position) FROM ai_reports WHERE book_id=b.id))='book'",
+            Some(_) => return Err(rusqlite::Error::InvalidParameterName("bookFormat".into())),
+        };
+        let author = request.author.as_deref().map(|name| normalize_for_search(name).replace(' ', ""));
+        let author_predicate = if author.is_some() { "AND replace(d.creator_normalized,' ','')=?12" } else { "" };
         let mut sql = format!(
             "SELECT b.id, b.library_root_id, b.file_name, b.parent_folder_path, \
-             COALESCE(NULLIF(o.title, ''), NULLIF(b.discovered_title, ''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name, 1, length(b.file_name)-5) ELSE b.file_name END) AS effective_title, \
-             COALESCE(NULLIF(o.creator, ''), NULLIF(b.discovered_creator, ''), '') AS effective_creator, \
-             COALESCE(NULLIF(o.series_name, ''), NULLIF(b.discovered_series, ''), '') AS effective_series, \
-             COALESCE(NULLIF(o.volume_label, ''), NULLIF(b.discovered_series_index, ''), '') AS effective_volume, \
+             COALESCE(NULLIF(o.title, ''),am.title, NULLIF(b.discovered_title, ''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name, 1, length(b.file_name)-5) ELSE b.file_name END) AS effective_title, \
+             COALESCE(NULLIF(o.creator, ''),am.creator, NULLIF(b.discovered_creator, ''), '') AS effective_creator, \
+             COALESCE(NULLIF(o.series_name, ''),am.series_name, NULLIF(b.discovered_series, ''), '') AS effective_series, \
+             COALESCE(NULLIF(o.volume_label, ''),am.volume_label, NULLIF(b.discovered_series_index, ''), '') AS effective_volume, \
              COALESCE(NULLIF(o.cover_path, ''), b.discovered_cover_path) AS effective_cover_path, b.created_at, b.modified_time, \
-             (b.discovered_title IS NULL OR trim(b.discovered_title) = '' OR b.extraction_status = 'error') AS needs_metadata, b.extraction_status <> 'unavailable' AS is_available, b.reading_status='finished' AS is_finished \
+             (b.discovered_title IS NULL OR trim(b.discovered_title) = '' OR b.extraction_status = 'error') AS needs_metadata, b.extraction_status <> 'unavailable' AS is_available, b.reading_status='finished' AS is_finished, \
+             (SELECT ar.format FROM ai_reports ar WHERE ar.book_id=b.id AND ar.position=(SELECT MAX(position) FROM ai_reports WHERE book_id=b.id)) AS book_format \
              FROM books b JOIN library_roots r ON r.id=b.library_root_id \
-             LEFT JOIN book_overrides o ON o.book_id=b.id \
+             LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id \
              LEFT JOIN book_search_documents d ON d.book_id=b.id \
              {search_join} \
              WHERE {status_predicate} \
@@ -820,6 +850,9 @@ impl Database {
              AND (?2 IS NULL OR EXISTS (SELECT 1 FROM book_tags bt WHERE bt.book_id=b.id AND bt.tag_id=?2)) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM collection_books cb WHERE cb.book_id=b.id AND cb.collection_id=?3)) \
              AND (?4=0 OR b.discovered_title IS NULL OR trim(b.discovered_title)='' OR b.extraction_status='error') \
+             {genre_predicate} \
+             {format_predicate} \
+             {author_predicate} \
              {duplicate_predicate} \
              {search_predicate} \
              ORDER BY {rank_order}{sort} LIMIT ?7 OFFSET ?8"
@@ -849,7 +882,7 @@ impl Database {
                     MIN(sort_rank) OVER (PARTITION BY series_key) AS group_rank FROM membership)
                 SELECT id,library_root_id,file_name,parent_folder_path,effective_title,effective_creator,
                     effective_series,effective_volume,effective_cover_path,
-                    created_at,modified_time,needs_metadata,is_available,is_finished,series_key,series_title,series_count
+                    created_at,modified_time,needs_metadata,is_available,is_finished,series_key,series_title,series_count,book_format
                 FROM ranked WHERE (?11 IS NULL OR series_key=?11) AND {collapse}
                 ORDER BY {} LIMIT ?7 OFFSET ?8", if options.selected_key.is_some() { "volume_sort, effective_volume COLLATE NOCASE, sort_rank" } else { "CASE WHEN series_count>1 THEN 0 ELSE 1 END, group_rank" });
         }
@@ -874,6 +907,11 @@ impl Database {
         if grouped {
             parameter_values.push(options.and_then(|value| value.selected_key.clone()).map_or(Value::Null, Value::Text));
         }
+        if let Some(author) = author {
+            // ?10 and ?11 may be unused, but the author is always ?12.
+            parameter_values.resize(11, Value::Null);
+            parameter_values.push(Value::Text(author));
+        }
         let books = statement
             .query_map(params_from_iter(parameter_values), |row| {
                 Ok(BrowserBook {
@@ -894,6 +932,7 @@ impl Database {
                     series_key: if grouped { row.get(14)? } else { None },
                     series_title: if grouped { row.get(15)? } else { None },
                     series_count: if grouped { row.get(16)? } else { 1 },
+                    book_format: row.get(if grouped { 17 } else { 14 })?,
                 })
             })?
             .collect();
@@ -932,7 +971,7 @@ impl Database {
         let Some(parent_folder_path) = parent else {
             return Ok(None);
         };
-        let mut statement = connection.prepare("SELECT b.id, COALESCE(NULLIF(o.title,''), NULLIF(b.discovered_title,''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END), COALESCE(NULLIF(o.volume_label,''), NULLIF(b.discovered_series_index,''), ''), b.file_name, NULLIF(o.series_name,'') IS NOT NULL FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id WHERE b.parent_folder_path=?1")?;
+        let mut statement = connection.prepare("SELECT b.id, COALESCE(NULLIF(o.title,''),am.title, NULLIF(b.discovered_title,''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END), COALESCE(NULLIF(o.volume_label,''),am.volume_label, NULLIF(b.discovered_series_index,''), ''), b.file_name, NULLIF(o.series_name,'') IS NOT NULL FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id WHERE b.parent_folder_path=?1")?;
         let mut books = statement
             .query_map([&parent_folder_path], |row| {
                 Ok(FolderGroupBook {
@@ -1016,7 +1055,10 @@ impl Database {
     }
 }
 
-fn configure_connection(connection: &Connection) -> rusqlite::Result<()> {
+fn configure_connection(connection: &mut Connection) -> rusqlite::Result<()> {
+    // A transaction that reads first and writes later fails at once when the phone wrote in
+    // between. Taking the write lock at the start waits for it instead.
+    connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     Ok(())
@@ -1193,7 +1235,130 @@ fn run_migrations(connection: &mut Connection) -> rusqlite::Result<bool> {
         tx.pragma_update(None, "user_version", 23)?;
         tx.commit()?;
     }
+    if version < 24 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(include_str!("migrations/024_ai_reports.sql"))?;
+        tx.pragma_update(None, "user_version", 24)?;
+        tx.commit()?;
+    }
+    if version < 25 {
+        let tx = connection.transaction()?;
+        tx.execute_batch(include_str!("migrations/025_ai_book_metadata.sql"))?;
+        tx.pragma_update(None, "user_version", 25)?;
+        tx.commit()?;
+    }
+    if version < 26 {
+        let tx = connection.transaction()?;
+        repair_change_triggers(&tx)?;
+        decode_discovered_metadata(&tx)?;
+        tx.pragma_update(None, "user_version", 26)?;
+        tx.commit()?;
+    }
+    if version < 27 {
+        let tx = connection.transaction()?;
+        standardize_catalog(&tx)?;
+        tx.pragma_update(None, "user_version", 27)?;
+        tx.commit()?;
+    }
+    if version < 28 {
+        let tx = connection.transaction()?;
+        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_reports') WHERE name='format')", [], |row| row.get(0))?;
+        if !exists {
+            tx.execute_batch(include_str!("migrations/028_ai_report_format.sql"))?;
+        }
+        tx.pragma_update(None, "user_version", 28)?;
+        tx.commit()?;
+    }
     Ok(version < 8)
+}
+
+/// Early catalogs have change triggers from before migration 016 was edited. Their
+/// INSERT OR REPLACE fails when the outer statement is an upsert, so saving a book that
+/// already had a recorded change was refused.
+fn repair_change_triggers(connection: &Connection) -> rusqlite::Result<()> {
+    const OLD: &str = "INSERT OR REPLACE INTO companion_changes ";
+    let triggers: Vec<(String, String)> = connection
+        .prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND instr(sql,?1)>0")?
+        .query_map([OLD], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, sql) in triggers {
+        let (before, after) = sql.split_once(OLD).ok_or(rusqlite::Error::InvalidQuery)?;
+        let (values, after) = after.split_once(';').ok_or(rusqlite::Error::InvalidQuery)?;
+        connection.execute_batch(&format!("DROP TRIGGER \"{name}\"; {before}INSERT INTO companion_changes {values} ON CONFLICT(public_id) DO UPDATE SET revision=excluded.revision;{after};"))?;
+    }
+    // The early deletion trigger also never compacted, and the index was a later addition.
+    connection.execute_batch("DROP TRIGGER IF EXISTS companion_identity_removed;")?;
+    connection.execute_batch(include_str!("migrations/016_companion_revisions.sql"))?;
+    connection.execute_batch("CREATE INDEX IF NOT EXISTS activity_event_book_day ON activity_events(json_extract(json,'$.bookId'),json_extract(json,'$.day'),json_extract(json,'$.kind'));")
+}
+
+/// Repairs values read by earlier versions, which kept codes such as &amp;#12354; for あ.
+/// User corrections and accepted AI values are separate and stay as they are.
+fn decode_discovered_metadata(connection: &Connection) -> rusqlite::Result<()> {
+    type Row = (i64, [Option<String>; 3]);
+    let rows: Vec<Row> = connection
+        .prepare("SELECT id,discovered_title,discovered_creator,discovered_series FROM books WHERE discovered_title LIKE '%&%;%' OR discovered_creator LIKE '%&%;%' OR discovered_series LIKE '%&%;%'")?
+        .query_map([], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?])))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, values) in rows {
+        let decoded = values.clone().map(|value| value.map(|value| crate::services::book_text::unescape_fully(&value)));
+        if decoded != values {
+            let [title, creator, series] = decoded;
+            connection.execute("UPDATE books SET discovered_title=?1,discovered_creator=?2,discovered_series=?3,updated_at=?4 WHERE id=?5", params![title, creator, series, unix_timestamp(), id])?;
+            refresh_search_document(connection, id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes extracted and accepted AI details in the standard form of `catalog_text`, and
+/// lets the next scan read covers again that an earlier version could not find.
+/// User corrections stay exactly as typed.
+fn standardize_catalog(connection: &Connection) -> rusqlite::Result<()> {
+    use crate::services::{ai_report::{is_numbered_volume, BookMetadata}, catalog_text::{tidy, tidy_author, tidy_volume}};
+    type Details = [Option<String>; 4];
+    let read = |sql: &str| -> rusqlite::Result<Vec<(i64, Details, String)>> {
+        connection
+            .prepare(sql)?
+            .query_map([], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?], row.get(5)?)))?
+            .collect()
+    };
+    let mut changed = std::collections::BTreeSet::new();
+    let books = read("SELECT id,discovered_title,discovered_creator,discovered_series,discovered_series_index,file_name FROM books")?;
+    let mut save = connection.prepare("UPDATE books SET discovered_title=?1,discovered_creator=?2,discovered_series=?3,discovered_series_index=?4,updated_at=?5 WHERE id=?6")?;
+    for (id, given, _) in &books {
+        let [title, creator, series, volume] = given.clone();
+        let wanted = [title.map(|v| tidy(&v)), creator.map(|v| tidy_author(&v)), series.map(|v| tidy(&v)), volume.map(|v| tidy_volume(&v))];
+        if wanted != *given {
+            let [title, creator, series, volume] = &wanted;
+            save.execute(params![title, creator, series, volume, unix_timestamp(), id])?;
+            changed.insert(*id);
+        }
+    }
+    let accepted = read("SELECT m.book_id,m.title,m.creator,m.series_name,m.volume_label,b.file_name FROM ai_book_metadata m JOIN books b ON b.id=m.book_id")?;
+    for (id, given, file_name) in accepted {
+        let [title, author, series, volume] = given.clone().map(Option::unwrap_or_default);
+        let mut details = BookMetadata { title, author, series, volume, ..Default::default() };
+        details.standardize();
+        let numbered = books.iter().any(|(other, [title, ..], _)| *other != id && title.as_deref().is_some_and(|title| is_numbered_volume(title, &details.series)));
+        let stem = file_name.rsplit_once('.').map_or(file_name.as_str(), |(stem, _)| stem);
+        details.drop_file_version([stem, stem], numbered);
+        let wanted = [details.title, details.author, details.series, details.volume].map(|value| (!value.is_empty()).then_some(value));
+        if wanted != given {
+            let [title, creator, series, volume] = &wanted;
+            connection.execute("UPDATE ai_book_metadata SET title=?1,creator=?2,series_name=?3,volume_label=?4 WHERE book_id=?5", params![title, creator, series, volume, id])?;
+            changed.insert(id);
+        }
+    }
+    let entries: std::collections::HashMap<i64, i64> = connection
+        .prepare("SELECT book_id,rowid FROM book_search_fts")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in changed {
+        refresh_search_document_inner(connection, id, entries.get(&id).copied())?;
+    }
+    connection.execute("UPDATE books SET extraction_status='pending',extraction_error=NULL WHERE extraction_status='error' AND extraction_error LIKE 'Metadata read succeeded%image/svg+xml%'", [])?;
+    Ok(())
 }
 
 fn search_index_is_complete(connection: &Connection) -> rusqlite::Result<bool> {
@@ -1246,13 +1411,15 @@ fn rebuild_search_index(
 
 fn refresh_search_document(connection: &Connection, book_id: i64) -> rusqlite::Result<()> {
     performance::measure(Stage::SearchDocumentUpdate, || {
-        refresh_search_document_inner(connection, book_id)
+        refresh_search_document_inner(connection, book_id, None)
     })
 }
 
-fn refresh_search_document_inner(connection: &Connection, book_id: i64) -> rusqlite::Result<()> {
+/// `entry` is the row of the book in the search index, when the caller already knows it.
+/// Finding it here reads the whole index, which is too slow for thousands of books.
+fn refresh_search_document_inner(connection: &Connection, book_id: i64, entry: Option<i64>) -> rusqlite::Result<()> {
     let row: (String, String, String, String, String, String, String, String) = connection.query_row(
-        "SELECT COALESCE(NULLIF(o.title,''), NULLIF(b.discovered_title,''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END), COALESCE(NULLIF(o.creator,''), NULLIF(b.discovered_creator,''), ''), COALESCE(NULLIF(o.series_name,''), NULLIF(b.discovered_series,''), ''), b.file_name, b.parent_folder_path, COALESCE((SELECT group_concat(t.name, ' ') FROM book_tags bt JOIN tags t ON t.id=bt.tag_id WHERE bt.book_id=b.id), ''), COALESCE(ro.reading,''), COALESCE(ro.aliases,'') FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN book_reading_overrides ro ON ro.book_id=b.id WHERE b.id=?1",
+        "SELECT COALESCE(NULLIF(o.title,''),am.title, NULLIF(b.discovered_title,''), CASE WHEN lower(b.file_name) LIKE '%.epub' THEN substr(b.file_name,1,length(b.file_name)-5) ELSE b.file_name END), COALESCE(NULLIF(o.creator,''),am.creator, NULLIF(b.discovered_creator,''), ''), COALESCE(NULLIF(o.series_name,''),am.series_name, NULLIF(b.discovered_series,''), ''), b.file_name, b.parent_folder_path, COALESCE((SELECT group_concat(t.name, ' ') FROM book_tags bt JOIN tags t ON t.id=bt.tag_id WHERE bt.book_id=b.id), ''), COALESCE(ro.reading,''), COALESCE(ro.aliases,'') FROM books b LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id LEFT JOIN book_reading_overrides ro ON ro.book_id=b.id WHERE b.id=?1",
         [book_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?;
     let n = [
         normalize_for_search(&row.0),
@@ -1278,7 +1445,10 @@ fn refresh_search_document_inner(connection: &Connection, book_id: i64) -> rusql
     let aliases = normalize_for_search(&row.7);
     let aliases_romaji = normalize_romaji(&row.7);
     connection.execute("INSERT INTO book_search_documents(book_id,title_normalized,creator_normalized,series_normalized,file_name_normalized,parent_folder_normalized,tags_normalized,title_reading,creator_reading,series_reading,file_name_reading,aliases_normalized,title_romaji,creator_romaji,series_romaji,file_name_romaji,aliases_romaji) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) ON CONFLICT(book_id) DO UPDATE SET title_normalized=excluded.title_normalized,creator_normalized=excluded.creator_normalized,series_normalized=excluded.series_normalized,file_name_normalized=excluded.file_name_normalized,parent_folder_normalized=excluded.parent_folder_normalized,tags_normalized=excluded.tags_normalized,title_reading=excluded.title_reading,creator_reading=excluded.creator_reading,series_reading=excluded.series_reading,file_name_reading=excluded.file_name_reading,aliases_normalized=excluded.aliases_normalized,title_romaji=excluded.title_romaji,creator_romaji=excluded.creator_romaji,series_romaji=excluded.series_romaji,file_name_romaji=excluded.file_name_romaji,aliases_romaji=excluded.aliases_romaji", params![book_id,n[0],n[1],n[2],n[3],n[4],n[5],title_reading,creator_reading,series_reading,file_name_reading,aliases,title_romaji,creator_romaji,series_romaji,file_name_romaji,aliases_romaji])?;
-    connection.execute("DELETE FROM book_search_fts WHERE book_id=?1", [book_id])?;
+    match entry {
+        Some(entry) => connection.execute("DELETE FROM book_search_fts WHERE rowid=?1", [entry])?,
+        None => connection.execute("DELETE FROM book_search_fts WHERE book_id=?1", [book_id])?,
+    };
     connection.execute("INSERT INTO book_search_fts(book_id,title,creator,series,file_name,parent_folder,tags,title_reading,creator_reading,series_reading,file_name_reading,aliases,title_romaji,creator_romaji,series_romaji,file_name_romaji,aliases_romaji) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)", params![book_id,n[0],n[1],n[2],n[3],n[4],n[5],title_reading,creator_reading,series_reading,file_name_reading,aliases,romaji_search_variants(&title_romaji),romaji_search_variants(&creator_romaji),romaji_search_variants(&series_romaji),romaji_search_variants(&file_name_romaji),romaji_search_variants(&aliases_romaji)])?;
     Ok(())
 }
@@ -1339,7 +1509,7 @@ fn get_book(connection: &Connection, id: i64) -> rusqlite::Result<Book> {
     }))
 }
 
-fn unix_timestamp() -> i64 {
+pub(crate) fn unix_timestamp() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1408,7 +1578,7 @@ mod tests {
                 reading_status: Some("want".into()),
                 library_root_id: None,
                 tag_id: None,
-                collection_id: None,
+                collection_id: None, genre_id: None, book_format: None, author: None,
                 needs_metadata: false,
                 hide_duplicate_titles: false, duplicate_filtering: None,
                 query: String::new(),
@@ -1533,7 +1703,7 @@ mod tests {
                     reading_status: None,
                     library_root_id: None,
                     tag_id: None,
-                    collection_id: None,
+                    collection_id: None, genre_id: None, book_format: None, author: None,
                     needs_metadata: false,
                     hide_duplicate_titles: false, duplicate_filtering: None,
                     query: query.into(),
@@ -1630,6 +1800,89 @@ mod tests {
     }
 
     #[test]
+    fn older_catalogs_get_readable_titles_once() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("catalog.sqlite3");
+        let db = Database::open(&path).unwrap();
+        let root = db.add_library_root(NewLibraryRoot { path: "generated", display_name: "fixture" }).unwrap();
+        let add = |name: &str, title: &str| {
+            let book = db.add_book(NewBook { library_root_id: root.id, file_path: name, parent_folder_path: "generated", file_name: name, file_size: 1, modified_time: 1 }).unwrap();
+            db.save_extracted_metadata(book.id, &ExtractedBookMetadata { title: Some(title.into()), creator: Some("A &amp; B".into()), ..Default::default() }).unwrap();
+            book.id
+        };
+        let garbled = add("1.epub", "&amp;#12354;&amp;#12398;&amp;#38915;1");
+        let corrected = add("2.epub", "&lt;X&gt;");
+        db.connection.lock().unwrap().execute("INSERT INTO book_overrides(book_id,title,updated_at) VALUES(?1,'Mine &amp; yours',1)", [corrected]).unwrap();
+        db.connection.lock().unwrap().pragma_update(None, "user_version", 25).unwrap();
+        // The triggers of a catalog made before migration 016 was edited.
+        db.connection.lock().unwrap().execute_batch("DROP TRIGGER companion_book_search_documents_UPDATE; CREATE TRIGGER companion_book_search_documents_UPDATE AFTER UPDATE ON book_search_documents BEGIN
+            UPDATE companion_revision SET revision=revision+1;
+            INSERT OR REPLACE INTO companion_changes SELECT public_id,(SELECT revision FROM companion_revision) FROM companion_books WHERE book_id=new.book_id; END;").unwrap();
+        let broken = db.save_extracted_metadata(garbled, &ExtractedBookMetadata { title: Some("X".into()), ..Default::default() });
+        assert!(broken.unwrap_err().to_string().contains("companion_changes.public_id"));
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let details = db.book_details(garbled).unwrap().unwrap();
+        assert_eq!((details.effective_title.as_str(), details.effective_creator.as_str()), ("あの頃1", "A & B"));
+        assert_eq!(db.book_details(corrected).unwrap().unwrap().effective_title, "Mine &amp; yours");
+        let indexed: String = db.connection.lock().unwrap().query_row("SELECT title FROM book_search_fts WHERE book_id=?1", [garbled], |row| row.get(0)).unwrap();
+        assert_eq!(indexed, "あの頃1");
+        for title in ["Y", "Z"] {
+            db.save_extracted_metadata(garbled, &ExtractedBookMetadata { title: Some(title.into()), ..Default::default() }).unwrap();
+        }
+    }
+
+    #[test]
+    fn older_catalogs_get_the_standard_form_and_reread_missed_covers() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("catalog.sqlite3");
+        let db = Database::open(&path).unwrap();
+        let root = db.add_library_root(NewLibraryRoot { path: "generated", display_name: "fixture" }).unwrap();
+        let new = |name: &'static str| NewBook { library_root_id: root.id, file_path: name, parent_folder_path: "generated", file_name: name, file_size: 1, modified_time: 1 };
+        let add = |name: &'static str, title: &str, error: Option<&str>| {
+            let id = db.add_book(new(name)).unwrap().id;
+            db.save_extracted_metadata(id, &ExtractedBookMetadata { title: Some(title.into()), creator: Some("山田　灯".into()), extraction_error: error.map(Into::into), ..Default::default() }).unwrap();
+            id
+        };
+        let wide = add("1.epub", "灯台　２", None);
+        let mine = add("2.epub", "海　３", None);
+        let version = add("船_v8.epub", "船_v8", None);
+        let fake = add("fake.epub", "Fake(8)", None);
+        let svg = add("svg.epub", "絵", Some("Metadata read succeeded, but cover extraction failed: Could not decode cover image (image/svg+xml): x"));
+        let png = add("png.epub", "写", Some("Metadata read succeeded, but cover extraction failed: Could not decode cover image (image/png): x"));
+        {
+            let connection = db.connection.lock().unwrap();
+            connection.execute("INSERT INTO book_overrides(book_id,title,updated_at) VALUES(?1,'海　３',1)", [mine]).unwrap();
+            connection.execute("INSERT INTO ai_book_metadata(book_id,title,series_name,volume_label,accepted_at) VALUES(?1,'船 8','船','8',1)", [version]).unwrap();
+            connection.execute("INSERT INTO ai_book_metadata(book_id,title,series_name,volume_label,accepted_at) VALUES(?1,'Fake(8)','Fake','8',1)", [fake]).unwrap();
+            connection.pragma_update(None, "user_version", 26).unwrap();
+        }
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let shown = |id| {
+            let details = db.book_details(id).unwrap().unwrap();
+            [details.effective_title, details.effective_creator, details.effective_series, details.effective_volume]
+        };
+        assert_eq!(shown(wide), ["灯台 2", "山田灯", "", ""]);
+        assert_eq!(shown(mine)[0], "海　３");
+        assert_eq!(shown(version), ["船", "山田灯", "", ""]);
+        assert_eq!(shown(fake), ["Fake 8", "山田灯", "Fake", "8"]);
+        let rescanned = db.upsert_scanned_books(&[new("svg.epub"), new("png.epub"), new("1.epub")]).unwrap();
+        assert_eq!(rescanned.iter().map(|book| (book.book_id, book.changed)).collect::<Vec<_>>(), [(svg, true), (png, false), (wide, false)]);
+    }
+
+    /// Runs the current migrations on a copy of a real catalog: TMW_CATALOG_COPY.
+    #[test]
+    #[ignore = "needs a copy of a catalog"]
+    fn migrates_a_catalog_copy() {
+        let started = std::time::Instant::now();
+        let db = Database::open(Path::new(&std::env::var("TMW_CATALOG_COPY").unwrap())).unwrap();
+        println!("opened in {:?}", started.elapsed());
+        let connection = db.connection.lock().unwrap();
+        println!("index complete: {}", search_index_is_complete(&connection).unwrap());
+    }
+
+    #[test]
     fn migrations_create_schema_and_enable_required_pragmas() {
         let directory = tempdir().unwrap();
         let database = Database::open(&directory.path().join("catalog.sqlite3")).unwrap();
@@ -1640,7 +1893,7 @@ mod tests {
         let foreign_keys: i64 = connection
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, 28);
         assert_eq!(foreign_keys, 1);
         assert!(connection
             .query_row(
@@ -1922,6 +2175,9 @@ mod tests {
             modified_time: 123,
         };
         assert!(database.upsert_scanned_book(book.clone()).unwrap().changed);
+        // A book that was never read is offered again; one that was read is not.
+        assert!(database.upsert_scanned_book(book.clone()).unwrap().changed);
+        database.save_extracted_metadata(1, &ExtractedBookMetadata::default()).unwrap();
         assert!(!database.upsert_scanned_book(book.clone()).unwrap().changed);
         assert!(
             database
@@ -2231,7 +2487,7 @@ mod tests {
             reading_status: None,
             library_root_id: None,
             tag_id: None,
-            collection_id: None,
+            collection_id: None, genre_id: None, book_format: None, author: None,
             needs_metadata: false,
             hide_duplicate_titles: false, duplicate_filtering: None,
             query: query.into(),
@@ -2292,7 +2548,7 @@ mod tests {
             reading_status: None,
             library_root_id: None,
             tag_id: None,
-            collection_id: None,
+            collection_id: None, genre_id: None, book_format: None, author: None,
             needs_metadata: false,
             hide_duplicate_titles: false, duplicate_filtering: None,
             query: query.into(),
@@ -2323,7 +2579,7 @@ mod tests {
         }
         let check = || {
             for query in ["sukinako", "suki na ko", "su ki na ko", "SUKI-NA_KO", "su", "好きな子", "sukinakonoimouto"] {
-                let request = BrowseBooksRequest { reading_status: None, library_root_id: None, tag_id: None, collection_id: None, needs_metadata: false, hide_duplicate_titles: false, duplicate_filtering: None, query: query.into(), sort: "title".into(), offset: 0, limit: 20 };
+                let request = BrowseBooksRequest { reading_status: None, library_root_id: None, tag_id: None, collection_id: None, genre_id: None, book_format: None, author: None, needs_metadata: false, hide_duplicate_titles: false, duplicate_filtering: None, query: query.into(), sort: "title".into(), offset: 0, limit: 20 };
                 assert_eq!(database.browse_books(&request).unwrap().len(), 3, "{query}");
             }
         };
@@ -2332,6 +2588,7 @@ mod tests {
         {
             let mut connection = database.connection.lock().unwrap();
             connection.execute("UPDATE book_search_fts SET title_romaji='suki na ko no imouto'", []).unwrap();
+            connection.execute_batch("DROP TABLE activity_sync_state; DROP TABLE activity_events; DROP TABLE activity_time_coverage; DROP TABLE activity_reset_receipts;").unwrap();
             connection.pragma_update(None, "user_version", 18).unwrap();
             run_migrations(&mut connection).unwrap();
         }
@@ -2387,7 +2644,7 @@ mod tests {
             reading_status: None,
             library_root_id: None,
             tag_id: None,
-            collection_id: None,
+            collection_id: None, genre_id: None, book_format: None, author: None,
             needs_metadata: false,
             hide_duplicate_titles: true, duplicate_filtering: None,
             query: String::new(),
@@ -2481,7 +2738,7 @@ mod tests {
             reading_status: None,
             library_root_id: None,
             tag_id: None,
-            collection_id: None,
+            collection_id: None, genre_id: None, book_format: None, author: None,
             needs_metadata: false,
             hide_duplicate_titles: true, duplicate_filtering: None,
             query: String::new(),
@@ -2591,7 +2848,7 @@ mod tests {
             reading_status: None,
             library_root_id: None,
             tag_id: None,
-            collection_id: None,
+            collection_id: None, genre_id: None, book_format: None, author: None,
             needs_metadata: false,
             hide_duplicate_titles: false, duplicate_filtering: None,
             query: query.into(),

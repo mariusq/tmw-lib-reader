@@ -75,6 +75,8 @@ pub struct BrowserBook {
     pub needs_metadata: bool,
     pub is_available: bool,
     pub is_finished: bool,
+    /// "manga" or "book"; missing without an AI report.
+    pub book_format: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +89,7 @@ pub struct BookDetails {
     pub effective_volume: String,
     pub effective_cover_path: Option<String>,
     pub override_values: BookOverride,
+    pub ai_values: crate::db::ai_metadata::AcceptedMetadata,
     pub tags: Vec<(i64, String)>,
 }
 
@@ -170,6 +173,15 @@ pub struct BrowseBooksRequest {
     pub library_root_id: Option<i64>,
     pub tag_id: Option<i64>,
     pub collection_id: Option<i64>,
+    /// Genre of the AI report shown for the book.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre_id: Option<i64>,
+    /// "manga" or "book", from the same report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_format: Option<String>,
+    /// Books whose effective author is this name, ignoring spaces and letter width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     pub needs_metadata: bool,
     #[serde(default)]
     pub hide_duplicate_titles: bool,

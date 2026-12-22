@@ -49,7 +49,7 @@ describe("LibraryShell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Browse full library" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Consolidate by series" }));
     expect(localStorage.getItem("tmw-consolidate-series")).toBe("true");
-    fireEvent.click(await screen.findByRole("button", { name: /Story Author Series/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Story" }));
     expect(await screen.findByRole("heading", { name: "Story 2" })).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("browse_books", expect.objectContaining({ seriesOptions: { consolidate: true, confidence: "medium", selectedKey: "proposal:test" } }));
     const seriesPage = screen.getByRole("heading", { name: "Story 2" }).closest("section");
@@ -59,12 +59,12 @@ describe("LibraryShell", () => {
     expect(screen.getByRole("combobox", { name: "Duplicate books" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Series confidence" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Library" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Story Author Series/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Story" }));
     await screen.findByRole("heading", { name: "Story 2" });
     expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeInTheDocument();
     const callsBeforeBack = vi.mocked(invoke).mock.calls.filter(([command]) => command === "browse_books").length;
     fireEvent.click(screen.getByRole("button", { name: "Back to library" }));
-    expect(screen.getAllByRole("button", { name: /Story Author Series/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Story" })).toHaveLength(1);
     expect(await screen.findByText("Series · 2 books")).toBeInTheDocument();
     expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "browse_books")).toHaveLength(callsBeforeBack);
     await waitFor(() => expect(window.scrollTo).toHaveBeenCalledWith({ top: 480, behavior: "instant" }));
@@ -91,6 +91,14 @@ describe("LibraryShell", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "重複する本" }), { target: { value: "high" } });
     expect(localStorage.getItem("tmw-duplicate-filtering")).toBe("high");
     localStorage.removeItem("tmw-duplicate-filtering");
+  });
+  it("filters by manga or book and can clear it", () => {
+    render(<LibraryShell />);
+    fireEvent.click(screen.getByRole("button", { name: "すべての本を見る" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "漫画・本で絞り込み" }), { target: { value: "manga" } });
+    expect(invoke).toHaveBeenLastCalledWith("browse_books", expect.objectContaining({ request: expect.objectContaining({ bookFormat: "manga" }) }));
+    fireEvent.change(screen.getByRole("combobox", { name: "漫画・本で絞り込み" }), { target: { value: "" } });
+    expect(invoke).toHaveBeenLastCalledWith("browse_books", expect.objectContaining({ request: expect.objectContaining({ bookFormat: undefined }) }));
   });
   it("renders the empty library state", () => {
     render(<LibraryShell />);
@@ -164,7 +172,7 @@ describe("LibraryShell", () => {
     render(<LibraryShell />);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const categories = within(screen.getByRole("navigation", { name: "Settings categories" }));
-    expect(categories.getAllByRole("button")).toHaveLength(8);
+    expect(categories.getAllByRole("button")).toHaveLength(10);
     expect(screen.getByRole("combobox", { name: "Series confidence" })).toBeVisible();
     expect(screen.queryByRole("checkbox", { name: "Show covers" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Restore backup" })).not.toBeInTheDocument();

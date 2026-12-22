@@ -10,6 +10,9 @@ const mock = vi.hoisted(() => ({
   direction: vi.fn(),
   resize: vi.fn(),
   currentCfi: undefined as string | undefined,
+  location: undefined as undefined | (() => unknown),
+  loaded: undefined as unknown,
+  book: undefined as unknown,
   relocated: undefined as undefined | ((location: { start: { cfi: string } }) => void),
   destroy: vi.fn(),
   content: undefined as
@@ -23,6 +26,7 @@ vi.mock("epubjs", () => ({
   default: () => ({
     opened: Promise.resolve(),
     destroy: mock.destroy,
+    loaded: mock.loaded,
     renderTo: () => ({
       hooks: {
         content: {
@@ -37,7 +41,9 @@ vi.mock("epubjs", () => ({
       next: mock.next,
       prev: mock.prev,
       resize: mock.resize,
-      currentLocation: () => mock.currentCfi ? { start: { cfi: mock.currentCfi } } : undefined,
+      book: mock.book,
+      getRange: (cfi: string) => ranges.get(cfi),
+      currentLocation: () => mock.location ? mock.location() : mock.currentCfi ? { start: { cfi: mock.currentCfi } } : undefined,
       on: (_event: string, handler: typeof mock.relocated) => {
         if (_event === "relocated" && !mock.relocated) mock.relocated = handler;
       },
@@ -45,6 +51,7 @@ vi.mock("epubjs", () => ({
     }),
   }),
 }));
+const ranges = new Map<string, Range>();
 beforeEach(() => {
   vi.useFakeTimers();
   mock.display.mockImplementation(async () => {});
@@ -60,8 +67,9 @@ afterEach(() => {
   mock.display.mockReset();
   mock.next.mockReset();
   mock.prev.mockReset();
-  mock.currentCfi = undefined;
+  mock.currentCfi = mock.location = mock.loaded = mock.book = undefined;
   mock.relocated = undefined;
+  ranges.clear();
 });
 function relocate(cfi: string) {
   mock.currentCfi = cfi;
@@ -138,6 +146,58 @@ const nativeState = (cfi: string) => ({
   passages: [], pending: 0, next: null,
 });
 
+it("analyzes the tapped sentence on the PC, takes a question and never sends anything before the click", async () => {
+  const asked: Record<string, unknown>[] = [];
+  let reads = 0;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (command === "lookup_text") {
+      const { offset } = input as { offset: number };
+      return { target: { surface: "古い灯台", lemma: "灯台", reading: "とうだい" }, matchedSpan: { start: offset - 2, end: offset + 2 }, entries: [], elapsedMs: 1, dictionaryBytes: 1 };
+    }
+    const args = (input as { args: Record<string, unknown> }).args;
+    if (args.action === "historyList") return { rows: [], next: null, settings: { enabled: true, retentionLimit: 100 }, pending: 0 };
+    if (args.action !== "ai") return { progress: null, passages: [], next: null };
+    const request = args.request as Record<string, unknown>;
+    asked.push(request);
+    if (request.action !== "read") return { job: String(request.action) };
+    if (request.job === "question") return { done: true, result: { analysis: "Because it is old.", model: "m", tokens: { total: 5 } } };
+    return reads++ ? { done: true, result: { analysis: { translation: "An old lighthouse." }, model: "m", tokens: null } }
+      : { done: false, seen: 1, text: '{"translation":"An old' };
+  });
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  await act(async () => { render(<Reader selected={selected} />); });
+  const doc = document.implementation.createHTMLDocument();
+  doc.body.innerHTML = "<p>前の文。</p><p>古い灯台だ。</p>";
+  const p = doc.body.lastElementChild!;
+  mock.caret = { node: p.firstChild as Text, offset: 2 };
+  mock.content?.({ document: doc, cfiFromRange: () => "epubcfi(/6/2!/4)" });
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"])
+      p.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { isPrimary: true, clientX: 0, clientY: 0, pointerId: 1 }));
+  });
+  expect(asked).toEqual([]);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Analyze with AI/ })); });
+  expect(asked[0]).toEqual({ action: "sentence", bookId: identity.id, word: "古い灯台",
+    passage: { before: ["前の文。"], sentence: "古い灯台だ。", after: [], offset: 0, furigana: [] } });
+  expect(screen.getByText("An old")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+  expect(screen.getByText("An old lighthouse.")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Question about this passage"), { target: { value: "Why?" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Ask" })); });
+  expect(asked.find(request => request.action === "question")).toMatchObject({ asked: { question: "Why?", turns: [], explained: '{"translation":"An old lighthouse."}' } });
+  expect(screen.getByText("Because it is old.")).toBeTruthy();
+});
+it("sends no recap when the place on the page is unknown", async () => {
+  vi.mocked(invoke).mockImplementation(async () => ({ progress: null, passages: [], next: null }));
+  await act(async () => { render(<Reader selected={selected} />); });
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  fireEvent.click(screen.getByRole("button", { name: "Open reader menu" }));
+  fireEvent.click(screen.getByRole("button", { name: "✦ Story so far" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Write recap/ })); });
+  expect(screen.getByText(/nothing was sent/)).toBeTruthy();
+  expect(vi.mocked(invoke).mock.calls.some(([, input]) => (input as { args?: { action?: string } })?.args?.action === "ai")).toBe(false);
+});
 it("reanchors reflow and pause/resume cleanup without saving rounded page starts", async () => {
   vi.mocked(invoke).mockResolvedValue(nativeState("epubcfi(/6/40)"));
   mock.display.mockImplementationOnce(async () => { relocate("epubcfi(/6/38)"); });
@@ -503,4 +563,76 @@ it("opens local illustrations only after a stationary tap and does not look up t
   expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "lookup_text")).toBe(false);
   act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
   expect(screen.queryByLabelText("Illustration")).toBeNull();
+});
+
+/** Two chapters in two files; the page shows the end of the first until it is turned. */
+function twoChapters() {
+  const first = "あ".repeat(400);
+  const docs = [first, "次の章。秘密。"].map((text, index) => {
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML = `<p>${text}</p>`;
+    const range = doc.createRange();
+    const [node, end] = [doc.querySelector("p")!.firstChild!, index ? 4 : text.length];
+    range.setStart(node, 0); range.collapse(true); ranges.set(`start${index}`, range);
+    const stop = doc.createRange();
+    stop.setStart(node, end); stop.collapse(true); ranges.set(`end${index}`, stop);
+    return doc;
+  });
+  const sections = docs.map((_, index) => ({ index, url: String(index), href: `${index}.xhtml` }));
+  mock.book = { spine: { get: (at: number | string) => sections.find(item => item.index === at || item.href === at) ?? null }, load: async (url: string) => docs[Number(url)] };
+  mock.loaded = { navigation: Promise.resolve({ toc: [{ label: "一", href: "0.xhtml" }, { label: "二", href: "1.xhtml" }] }) };
+  let page = 0;
+  mock.location = () => ({ start: { index: page, cfi: `start${page}`, displayed: { page: 1, total: 1 } }, end: { index: page, cfi: `end${page}`, displayed: { page: 1, total: 1 } } });
+  mock.next.mockImplementation(async () => { page = 1; });
+  const sent: Record<string, unknown>[] = [];
+  vi.mocked(invoke).mockImplementation(async (_, input) => {
+    const args = (input as { args?: Record<string, unknown> })?.args ?? {};
+    if (args.action !== "ai") return { progress: null, passages: [], next: null };
+    const request = args.request as Record<string, unknown>;
+    sent.push(request);
+    if (request.action !== "read") return { job: "j" };
+    return { done: true, result: { model: "m", tokens: null, analysis: { questions: [{ question: "誰?", answer: "澪", wrong: ["猫", "犬", "鳥"], explanation: "e", quote: "q" }] } } };
+  });
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  return { first, sent };
+}
+const turnPage = async () => {
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Next page" })); });
+  await finishNavigation();
+};
+
+it("offers a quiz about the finished chapter only, and sends nothing before it is accepted", async () => {
+  const { first, sent } = twoChapters();
+  localStorage.setItem("tmw-quiz-questions", "3");
+  await act(async () => { render(<Reader selected={selected} />); });
+  await turnPage();
+  expect(sent).toEqual([]);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Take a quick quiz/ })); });
+  expect(sent[0]).toEqual({ action: "quiz", bookId: identity.id, chapter: { label: "一", text: first, questions: 3 } });
+  expect(screen.queryByText(/Take a quick quiz/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "I don't know" }));
+  expect(screen.getByText("Here is the answer.")).toBeTruthy();
+  // Everything up to the page includes the start of the second chapter, but not what follows.
+  fireEvent.click(screen.getByText("New quiz"));
+  fireEvent.click(screen.getByLabelText("Everything up to this page"));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Start quiz/ })); });
+  expect(sent.filter(request => request.action === "quiz")[1]).toMatchObject({ chapter: { text: `${first}\n次の章。` } });
+});
+
+it("does not offer a quiz when that is turned off, and Back leaves a menu page before the menu", async () => {
+  twoChapters();
+  localStorage.setItem("tmw-quiz-offer", "false");
+  await act(async () => { render(<Reader selected={selected} />); });
+  await turnPage();
+  expect(screen.queryByText(/Take a quick quiz/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open reader menu" }));
+  fireEvent.click(screen.getByRole("button", { name: "Aa Text and theme" }));
+  expect(screen.getByLabelText("Reading theme")).toBeTruthy();
+  const back = async () => { await act(async () => { history.back(); await vi.advanceTimersByTimeAsync(50); }); };
+  await back();
+  expect(screen.queryByLabelText("Reading theme")).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Reading controls" }).hasAttribute("open")).toBe(true);
+  await back();
+  expect(screen.queryByRole("dialog", { name: "Reading controls" })).toBeNull();
 });

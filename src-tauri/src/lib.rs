@@ -1,5 +1,10 @@
+mod ai_commands;
+mod ai_scan;
+mod ai_sentence_commands;
 mod dictionary_import;
+mod extra_copies;
 pub mod companion;
+mod phone_ai;
 pub mod db;
 pub mod models;
 pub mod services;
@@ -857,6 +862,37 @@ fn companion_revoke(
 ) -> Result<(), String> {
     service.revoke(&device_id)
 }
+/// Neutral folder for AI tools, so they never start inside a library or project folder.
+fn ai_work_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(app_data.join("ai-workdir"))
+}
+
+#[tauri::command]
+async fn list_ai_tools(app: tauri::AppHandle) -> Result<Vec<services::ai::ToolStatus>, String> {
+    let work_dir = ai_work_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || services::ai::tools(&work_dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Sends only the fixed test prompt; no catalog or book data leaves the app here.
+#[tauri::command]
+async fn send_ai_test(
+    app: tauri::AppHandle,
+    tool: String,
+    model: String,
+    effort: String,
+) -> Result<services::ai::Reply, String> {
+    let tool = services::ai::Tool::parse(&tool)?;
+    let work_dir = ai_work_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        services::ai::ask(tool, &model, &effort, services::ai::TEST_PROMPT, &work_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// App setting that controls whether the private loopback service starts with the app.
 /// Absent means enabled; only an explicit "false" opts out.
 const COMPANION_AUTOSTART_KEY: &str = "companion_autostart";
@@ -874,8 +910,17 @@ pub fn run() {
             let database_path: PathBuf = app_data.join("catalog.sqlite3");
             app.manage(db::Database::open(&database_path)?);
             app.manage(ScanController::default());
-            app.manage(companion::Service::default());
+            let service = companion::Service::default();
+            let handle = app.handle().clone();
+            service.answer_ai_with(move |device, request| phone_ai::answer(&handle, device, request));
+            app.manage(service);
+            app.manage(phone_ai::PhoneJobs::default());
             app.manage(IndexRebuildController::default());
+            app.manage(ai_commands::AiJobs::default());
+            app.manage(extra_copies::ExtraCopies::default());
+            app.manage(ai_sentence_commands::SentenceJob::default());
+            app.manage(ai_sentence_commands::RecapJob::default());
+            app.manage(ai_sentence_commands::QuizJob::default());
             app.manage(tmw_japanese_core::dictionary_storage::Jobs::default());
             let autostart = app
                 .state::<db::Database>()
@@ -901,6 +946,36 @@ pub fn run() {
             dictionary_import::dictionary_manage,
             dictionary_import::dictionary_import_status,
             dictionary_import::cancel_dictionary_import,
+            list_ai_tools,
+            ai_sentence_commands::reader_ai_options,
+            ai_sentence_commands::analyze_sentence,
+            ai_sentence_commands::ask_about_sentence,
+            ai_sentence_commands::cancel_sentence_analysis,
+            ai_sentence_commands::story_so_far,
+            ai_sentence_commands::cancel_story_so_far,
+            ai_sentence_commands::quiz_chapter,
+            ai_sentence_commands::cancel_chapter_quiz,
+            ai_commands::ai_job_status,
+            ai_commands::cancel_ai_job,
+            extra_copies::find_extra_copies,
+            extra_copies::extra_copies_status,
+            extra_copies::list_extra_copies,
+            extra_copies::cancel_extra_copies,
+            extra_copies::delete_extra_copies,
+            ai_scan::start_ai_scan,
+            ai_scan::ai_scan_status,
+            ai_scan::stop_ai_scan,
+            ai_scan::undo_ai_scan,
+            ai_commands::analyze_book,
+            ai_commands::ai_word_sentences,
+            ai_commands::list_ai_reports,
+            ai_commands::move_ai_report_to_top,
+            ai_commands::delete_ai_report,
+            ai_commands::ai_volume_conflicts,
+            ai_commands::accept_ai_metadata,
+            ai_commands::undo_ai_metadata,
+            ai_commands::list_ai_genres,
+            send_ai_test,
             companion_status,
             companion_enable,
             companion_disable,

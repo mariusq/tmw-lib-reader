@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI book report: current design idea</title>
+<style>
+:root{color-scheme:dark;--bg:#0c0a09;--panel:#1c1917;--line:#3a3532;--text:#f5f5f4;--soft:#b8b1ab;--ai:#fcd34d;--app:#7dd3c0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 "Segoe UI","Yu Gothic UI",Meiryo,sans-serif}
+main{max-width:1060px;margin:auto;padding:40px 20px 72px}
+h1{font-size:30px;line-height:1.2;margin:0 0 10px}
+h2{font-size:21px;margin:56px 0 6px}
+h3{font-size:15px;margin:22px 0 8px}
+p{margin:0 0 12px;max-width:68ch}
+.soft{color:var(--soft)}
+.small{font-size:14px}
+.ai{color:var(--ai)}.app{color:var(--app)}
+.key{display:flex;flex-wrap:wrap;gap:8px 24px;margin:16px 0;font-size:14px}
+.key span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:currentColor;margin-right:8px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}
+.controls{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+label{font-size:13px;color:var(--soft);flex:1 1 140px}
+select{display:block;width:100%;margin-top:4px;padding:9px;background:#292524;color:var(--text);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px}
+.button{background:#fbbf24;color:#1c1917;font-weight:600;padding:9px 18px;border-radius:10px;font-size:14px}
+.report{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:12px 36px;margin-top:22px;border-top:1px solid var(--line);padding-top:8px}
+.score{font-size:44px;font-weight:600;line-height:1}
+.score small{font-size:17px;font-weight:400;color:var(--soft)}
+.bar{height:8px;border-radius:4px;background:#38332f;margin:12px 0;overflow:hidden}
+.bar i{display:block;height:100%;width:60%;background:var(--ai)}
+.tag{display:inline-block;border:1px solid var(--ai);color:var(--ai);border-radius:7px;padding:2px 10px;margin:0 6px 6px 0;font-size:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th{text-align:left;font-weight:600;font-size:13px;color:var(--soft)}
+th,td{padding:8px 14px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.n{text-align:right;font-variant-numeric:tabular-nums;padding-right:0}
+details{margin-top:12px;font-size:14.5px}
+summary{cursor:pointer;color:var(--ai)}
+summary:focus-visible,select:focus-visible{outline:2px solid var(--ai);outline-offset:2px}
+ol{list-style:none;counter-reset:s;margin:18px 0 0;padding:0}
+ol li{counter-increment:s;position:relative;padding:0 0 20px 46px}
+ol li::before{content:counter(s);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;border:1.5px solid currentColor;font-size:14px;font-weight:600;background:var(--bg);z-index:1}
+ol li:not(:last-child)::after{content:"";position:absolute;left:14px;top:28px;bottom:0;border-left:1.5px solid var(--line)}
+ol b{display:block}
+ol p{color:var(--soft);font-size:15px;margin:0}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px;margin-top:14px}
+pre{margin:0;overflow-x:auto;font:13.5px/1.65 Consolas,"Yu Gothic UI",monospace}
+ul{margin:0;padding-left:20px}li{margin-bottom:7px}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:focus-visible,input:focus-visible,.list:focus-visible{outline:2px solid var(--ai);outline-offset:2px}
+.button{background:#fbbf24;color:#1c1917;margin-top:14px;display:block}
+.quiet{border:1px solid var(--line);border-radius:9px;padding:6px 12px;font-size:14px}
+.switch{display:flex;gap:8px;margin:14px 0}
+.switch button{border:1px solid var(--line);border-radius:9px;padding:7px 14px;font-size:14px;color:var(--soft)}
+.switch [aria-pressed=true]{color:var(--text);border-color:var(--text)}
+.narrow{max-width:440px}.title{font-size:21px;font-weight:600;margin:2px 0 14px}
+.line{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+button.tag:hover{background:#3b3120}
+input{display:block;width:100%;margin-top:4px;padding:9px;background:#292524;color:var(--text);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin:16px 0 18px}
+.tabs button{padding:8px 0;color:var(--soft);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs [aria-selected=true]{color:var(--text);border-color:var(--ai)}
+.vocab{display:grid;grid-template-columns:215px minmax(0,1fr);gap:26px}
+.side{display:flex;flex-direction:column;gap:3px}
+.side button{display:flex;justify-content:space-between;gap:10px;padding:8px 12px;border-radius:8px;text-align:left;font-size:15px}
+.side button:hover{background:#292524}.side [aria-pressed=true]{background:#3b3120;color:var(--ai)}
+.list{height:370px;overflow:auto}.list th{position:sticky;top:0;background:var(--panel)}
+.list td:first-child{white-space:nowrap}.list .n{padding-right:10px}
+.tag.genre{border-color:#d8b4fe;color:#d8b4fe}button.tag.genre:hover,.tag.genre[aria-pressed=true]{background:#33264a}
+.new{font-size:12px;color:var(--soft);margin-left:4px}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
+.row p{margin:0}.acts{display:flex;flex-wrap:wrap;gap:8px}.pair{display:flex;flex-wrap:wrap;gap:0 10px}
+.word{padding:0;color:var(--app);text-decoration:underline dotted;text-underline-offset:4px}
+.note{border:1px solid var(--line);border-radius:9px;padding:10px 14px;margin:14px 0 0;font-size:14px}
+@media(max-width:740px){.vocab{grid-template-columns:minmax(0,1fr)}.side{flex-direction:row;flex-wrap:wrap}.report,.two{grid-template-columns:minmax(0,1fr)}h1{font-size:26px}}
+</style>
+</head>
+<body>
+<main>
+<h1>AI book report: current design idea</h1>
+<p class="soft">One button in Book Details reads a book with Claude or ChatGPT, then saves a structured report. The connection already works. The report itself is not built yet, and all books, numbers and results below are invented.</p>
+<div class="key"><span class="ai">Judged by the AI</span><span class="app">Counted or checked by the app</span></div>
+
+<h2>What you would see</h2>
+<p class="soft">Try it: click a domain or genre, click a word for its sentence, add definitions, open the history, or run Quick over the library.</p>
+<div class="switch" role="group" aria-label="Mock-up screen" id="nav" style="flex-wrap:wrap"><button data-go="book">1. Book Details</button><button data-go="report">2. Full report</button><button data-go="history">3. Report history</button><button data-go="library">4. Library</button></div>
+
+<section class="panel narrow" data-screen="book" aria-label="Mock-up of Book Details">
+  <p class="small soft" style="margin:0">Book details</p>
+  <p class="title">放課後の灯台</p>
+  <div id="summary"></div>
+  <details id="again"><summary>Analyze this book</summary>
+    <div class="controls" style="margin-top:10px">
+      <label>Tool<select id="tool"><option>Claude</option><option>ChatGPT (Codex)</option></select></label>
+      <label>Model<select id="model"></select></label>
+      <label>Effort<select id="effort"><option>Default</option><option>Medium</option><option>High</option></select></label>
+    </div>
+    <div class="pair"><button class="button" data-run="Quick">Quick report</button><button class="button" data-run="Full">Full report</button></div>
+    <p class="small soft" style="margin:10px 0 0">Quick helps you choose a book. Full reads all of it and prepares you to read.</p>
+  </details>
+</section>
+
+<section class="panel" data-screen="report" aria-label="Mock-up of the full report" hidden>
+  <div class="line" style="justify-content:space-between"><p class="title" style="margin:0">放課後の灯台</p><span class="acts"><button class="quiet" data-go="history">History</button><button class="quiet" data-go="book">Back to Book Details</button></span></div>
+  <p class="small soft" id="which" style="margin:4px 0 0"></p>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button role="tab" data-tab="words" aria-selected="false">Vocabulary</button>
+    <button role="tab" data-tab="names" aria-selected="false">Names</button>
+  </div>
+  <p id="quickOnly" class="soft" hidden>This is a Quick report, so it has no vocabulary or names. Run a Full report to add them.</p>
+  <div data-page="overview">
+    <div class="two">
+      <div><h3>Difficulty</h3><div class="score ai"><span id="score2"></span> <small>of 10</small></div><div class="bar"><i id="bar"></i></div>
+      <p class="small">Dialogue is easy, but the narrator leaves out subjects and uses nautical terms in the middle chapters.</p></div>
+      <div><h3>Text facts</h3><table>
+        <tr><td>Characters</td><td class="n app">88,400</td></tr>
+        <tr><td>Different words</td><td class="n app">6,120</td></tr>
+        <tr><td>Average sentence</td><td class="n app">24 characters</td></tr></table></div>
+    </div>
+    <h3>Genres</h3><div id="why"></div>
+  </div>
+  <div data-page="words" class="vocab" hidden>
+    <div id="side" class="side" role="group" aria-label="Filter by domain"></div>
+    <div style="min-width:0">
+      <div class="controls">
+        <label>Search<input id="q" type="search" placeholder="Word or reading"></label>
+        <label style="flex:0 1 160px">Definition language<select id="lang"><option value="en">English</option><option value="ja">Monolingual</option></select></label>
+        <label style="flex:0 1 160px">Sort<select id="sort"><option value="n">Most used</option><option value="r">Reading (あ–ん)</option></select></label>
+      </div>
+      <div id="defs"></div>
+      <p class="small soft" id="count" role="status" style="margin:12px 0 4px"></p>
+      <div class="list" tabindex="0" aria-label="Word list"><table><thead><tr><th>Word</th><th>Reading</th><th>Definition</th><th class="n">Times</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <p class="small soft" style="margin:10px 0 0">Click a word to see a sentence from the book. The AI gives the readings, and the app flags any that don’t match the book’s furigana or your dictionaries.</p>
+    </div>
+  </div>
+  <div data-page="names" hidden>
+    <div class="scroll"><table>
+      <tr><th>Name</th><th>Reading</th><th>Who</th><th class="n">Times</th></tr>
+      <tr><td class="ai">水瀬 灯</td><td>みなせ あかり</td><td>Narrator, second-year student</td><td class="n app">310</td></tr>
+      <tr><td class="ai">久我</td><td class="soft">unknown</td><td>Lighthouse keeper</td><td class="n app">88</td></tr></table></div>
+    <details><summary>Show details that contain spoilers</summary><p class="small" style="margin-top:8px">Later character details stay hidden here until you click.</p></details>
+  </div>
+</section>
+
+<section class="panel" data-screen="history" aria-label="Mock-up of report history" hidden>
+  <div class="line" style="justify-content:space-between"><p class="title" style="margin:0">Report history: 放課後の灯台</p><button class="quiet" data-go="book">Back to Book Details</button></div>
+  <p class="small soft" style="margin:4px 0 8px">The top report is the one shown for this book. A new report always goes to the top.</p>
+  <div id="hist"></div>
+</section>
+
+<section class="panel" data-screen="library" aria-label="Mock-up of the library" hidden>
+  <p class="title">Library</p>
+  <div id="genres" role="group" aria-label="Filter by genre"></div>
+  <div class="scroll"><table><thead><tr><th>Book</th><th>Genres</th><th>Difficulty</th><th>Report</th></tr></thead><tbody id="books"></tbody></table></div>
+  <div id="bulk"></div>
+</section>
+<script>
+const W=`灯台|とうだい|lighthouse|船の目印になる光を出す塔|142|Sea
+霧笛|むてき|foghorn|霧の時に船へ合図する笛|37|Sea
+航路|こうろ|shipping route|船が通る決まった道|21|Sea
+岬|みさき|cape, headland|海に突き出た陸地の先|64|Sea
+潮|しお|tide, sea current|海水の満ち引きや流れ|58|Sea
+桟橋|さんばし|pier|船をつなぐために岸から出した橋|33|Sea
+漁師|りょうし|fisherman|魚をとる仕事の人|29|Sea
+波止場|はとば|wharf|船が着く港の場所|18|Sea
+灯火|とうか|light, lamp|ともした明かり|16|Sea
+座礁|ざしょう|running aground|船が岩や浅瀬に乗り上げること|11|Sea,Crime and investigation
+難破|なんぱ|shipwreck|嵐などで船が壊れること|9|Sea,Crime and investigation
+羅針盤|らしんばん|compass|方角を知るための道具|7|Sea
+放課後|ほうかご|after school|授業が終わった後の時間|76|School
+部室|ぶしつ|club room|部活動に使う部屋|51|School
+教室|きょうしつ|classroom|授業をする部屋|48|School
+先輩|せんぱい|older student|先に入学や入社をした人|97|School
+文化祭|ぶんかさい|school festival|学校で行う文化的な行事|34|School
+廊下|ろうか|corridor|部屋と部屋をつなぐ通路|31|School
+顧問|こもん|club adviser|部活動を指導する先生|22|School
+転校生|てんこうせい|transfer student|別の学校から移ってきた生徒|19|School
+進路|しんろ|plans after school|卒業後に進む方向|14|School
+名簿|めいぼ|member list|名前を並べて書いた帳面|8|School,Crime and investigation
+手がかり|てがかり|clue|解決のきっかけになるもの|43|Crime and investigation
+証拠|しょうこ|evidence|事実を明らかにする材料|39|Crime and investigation
+失踪|しっそう|disappearance|行方が分からなくなること|36|Crime and investigation
+目撃|もくげき|witnessing|その場で実際に見ること|24|Crime and investigation
+暗号|あんごう|code, cipher|仲間だけに通じる秘密の記号|20|Crime and investigation
+日誌|にっし|logbook|毎日の出来事の記録|27|Crime and investigation,Sea
+犯人|はんにん|culprit|罪を犯した人|17|Crime and investigation
+推理|すいり|deduction|分かった事実から考え当てること|15|Crime and investigation
+筆跡|ひっせき|handwriting|書かれた文字の特徴|10|Crime and investigation
+不審|ふしん|suspicious|疑わしく思うこと|13|Crime and investigation
+微か|かすか|faint|やっと感じられるほど弱い様子|41|General
+呟く|つぶやく|to mutter|小さな声で独り言を言う|66|General
+躊躇|ちゅうちょ|hesitation|決められずにためらうこと|23|General
+佇む|たたずむ|to stand still|しばらくじっと立っている|18|General`.split("\n").map(l=>{const[w,r,en,ja,n,d]=l.split("|");return{w,r,en,ja,n:+n,d:d.split(",")}});
+const EX=Object.fromEntries(`灯台|古い灯台が夕日の中に立っていた。
+霧笛|遠くで霧笛が低く鳴った。
+航路|船はいつもの航路を外れていた。
+岬|二人は岬の先まで歩いた。
+潮|潮の匂いが急に強くなった。
+桟橋|桟橋には誰もいなかった。
+漁師|漁師は黙って首を振った。
+波止場|波止場で彼女が待っていた。
+灯火|窓の奥に小さな灯火が見えた。
+座礁|その夜、一隻の船が座礁した。
+難破|難破した船の名前は残っていない。
+羅針盤|羅針盤の針が止まっていた。
+放課後|放課後、私たちは海へ向かった。
+部室|部室の鍵が開いていた。
+教室|教室にはまだ明かりがついていた。
+先輩|先輩は何も言わずに笑った。
+文化祭|文化祭まであと三日しかない。
+廊下|廊下の奥から足音がした。
+顧問|顧問の先生は反対しなかった。
+転校生|転校生は窓の外ばかり見ていた。
+進路|進路の話はしたくなかった。
+名簿|名簿から一人の名前が消えていた。
+手がかり|手がかりはこの日誌だけだ。
+証拠|証拠がなければ誰も信じない。
+失踪|失踪の前日、彼は灯台にいた。
+目撃|船を目撃した人は一人もいない。
+暗号|数字の列は暗号のようだった。
+日誌|日誌の最後のページが破れていた。
+犯人|犯人はこの町の人だと思う。
+推理|先輩の推理は半分だけ正しかった。
+筆跡|二つの筆跡はよく似ていた。
+不審|不審な光が沖で揺れた。
+微か|微かに波の音が聞こえる。
+呟く|「帰ろう」と彼女は呟く。
+躊躇|私は一瞬の躊躇のあと、扉を押した。
+佇む|岸に佇む影があった。`.split("\n").map(l=>l.split("|")));
+let openWord="";const added={};
+const D=["All","Sea","School","Crime and investigation","General"],$=i=>document.getElementById(i),all=(q,f)=>document.querySelectorAll(q).forEach(f);
+const WHY={"Mystery":"The club looks into a disappearance at the lighthouse.","Girls’ love":"The relationship between the two girls is central.","School life":"Much of the story takes place at school.","Club story":"The story follows one school club and its members."};
+const MODELS={"Claude":["Sonnet 5.6","Opus 5.6"],"ChatGPT (Codex)":["GPT-6.2-Sol"]};
+let R=[{id:3,date:"21 Dec 2026",tool:"Claude",model:"Sonnet 5.6",effort:"High",kind:"Full",score:6,g:Object.keys(WHY)},
+{id:2,date:"14 Dec 2026",tool:"ChatGPT (Codex)",model:"GPT-6.2-Sol",effort:"Medium",kind:"Full",score:7,g:["Mystery","Girls’ love","School life"]},
+{id:1,date:"2 Dec 2026",tool:"Claude",model:"Sonnet 5.6",effort:"Default",kind:"Quick",score:5,g:["Mystery","School life"]}];
+const B=[{t:"月曜日の魔女",g:["Fantasy","School life"],s:4,k:"Full"},{t:"硝子の庭",g:["Girls’ love","Romance"],s:5,k:"Quick"},{t:"星間郵便局",ng:["Science fiction"],ns:7},{t:"雨宿りの探偵",ng:["Mystery"],ns:6},{t:"白い廊下",ng:["Horror","School life"],ns:8}];
+let next=4,view=3,dom="All",genre="All",del=0;
+const cur=()=>R.find(r=>r.id===view)||R[0],size=d=>d==="All"?W.length:W.filter(x=>x.d.includes(d)).length;
+const gtag=(g,on)=>`<button class="tag genre" data-genre="${g}"${on===undefined?"":` aria-pressed="${on}"`}>${g}${g==="Club story"?'<span class="new">added by AI</span>':""}</button>`;
+const info=r=>`${r.kind} report · ${r.date} · ${r.tool}, ${r.model}, ${r.effort} effort`;
+function words(){
+  $("side").innerHTML=D.map(d=>`<button data-d="${d}" aria-pressed="${d===dom}"><span>${d==="All"?"All words":d}</span><span class="app">${size(d)}</span></button>`).join("");
+  const q=$("q").value.trim().toLowerCase(),k=$("lang").value,name=k==="en"?"English":"monolingual",has=!!added[view+k];
+  $("defs").innerHTML=has?"":`<div class="line" style="margin-top:12px"><button class="button" style="margin:0" data-add>Add definitions</button><span class="small soft">The AI writes ${name} definitions that fit this book.</span></div>`;
+  const L=W.filter(x=>(dom==="All"||x.d.includes(dom))&&(x.w+x.r+(has?x[k].toLowerCase():"")).includes(q)).sort((a,b)=>$("sort").value==="n"?b.n-a.n:a.r.localeCompare(b.r,"ja"));
+  $("count").textContent=L.length+(L.length===1?" word":" words")+(dom==="All"?"":" in "+dom);
+  $("rows").innerHTML=L.map(x=>`<tr><td><button class="word" data-w="${x.w}" aria-expanded="${openWord===x.w}">${x.w}</button></td><td class="ai">${x.r}${x.w==="灯火"?' <span class="new">check reading</span>':""}</td><td class="ai"${has&&k==="ja"?' lang="ja"':""}>${has?x[k]:'<span class="soft">Not added</span>'}</td><td class="n app">${x.n}</td></tr>${openWord===x.w?`<tr><td colspan="4" style="white-space:normal"><span class="small soft">From the book:</span> <span lang="ja">${EX[x.w].replace(x.w,`<b>${x.w}</b>`)}</span></td></tr>`:""}`).join("")||'<tr><td colspan="4" class="soft">No words match. Clear the search or choose All words.</td></tr>';
+}
+function draw(){
+  const t=R[0],c=cur();
+  $("summary").innerHTML=t?`<div class="line"><span class="score ai">${t.score} <small>of 10</small></span><span class="small soft">Easy dialogue, harder narration</span></div><h3>Genres</h3>${t.g.map(g=>gtag(g)).join("")}<h3>Domains</h3>${D.slice(1,4).map(d=>`<button class="tag" data-d="${d}">${d}${t.kind==="Full"?` <span class="app">${size(d)}</span>`:""}</button>`).join("")}<p class="small soft" style="margin:12px 0 0">${info(t)}</p><div class="line"><button class="button" data-open>Open report</button><button class="quiet" data-go="history" style="margin-top:14px">History (${R.length})</button></div>`:'<p class="soft">No report yet. Choose Quick or Full below.</p>';
+  if(!t)$("again").open=true;
+  if(c){$("which").textContent=info(c)+(c===t?"":" · older report, not the one shown for this book");$("score2").textContent=c.score;$("bar").style.width=c.score*10+"%";$("why").innerHTML=c.g.map(g=>`<div class="row"><p class="small">${gtag(g)} ${WHY[g]}</p></div>`).join("")}
+  $("hist").innerHTML=R.map((r,i)=>`<div class="row"><div><p>${r.kind} report, ${r.date}${i?"":' <span class="ai small">Shown</span>'}</p><p class="small soft">${r.tool}, ${r.model}, ${r.effort} effort · difficulty ${r.score} of 10</p></div><div class="acts">${del===r.id?`<span class="small" style="align-self:center">Delete this report?</span><button class="quiet" data-yes="${r.id}">Delete report</button><button class="quiet" data-no>Keep</button>`:`<button class="quiet" data-view="${r.id}">View</button>${i?`<button class="quiet" data-top="${r.id}">Move to top</button>`:""}<button class="quiet" data-del="${r.id}">Delete</button>`}</div></div>`).join("")||'<p class="soft">No reports for this book.</p>';
+  const books=[{t:"放課後の灯台",g:t&&t.g,s:t&&t.score,k:t&&t.kind},...B],have=[...new Set(books.flatMap(b=>b.g||[]))].sort();
+  if(!have.includes(genre))genre="All";
+  $("genres").innerHTML=["All",...have].map(g=>gtag(g,g===genre)).join("");
+  $("books").innerHTML=books.filter(b=>genre==="All"||(b.g||[]).includes(genre)).map(b=>`<tr><td>${b.t}</td><td>${b.g?b.g.join(", "):'<span class="soft">None yet</span>'}</td><td class="ai">${b.s||""}</td><td>${b.k||'<span class="soft">No report</span>'}</td></tr>`).join("");
+  const n=books.filter(b=>!b.k).length;
+  $("bulk").innerHTML=`<div class="note"><b>Quick reports for the library</b><br>${n?`${n} of ${books.length} books have no report. Books with a Quick or Full report are skipped.<button class="button" data-bulk>Run Quick on ${n} ${n===1?"book":"books"}</button>`:"Every book has a report, so there is nothing to run."}</div>`;
+  words();tab(tabNow);
+}
+let tabNow="overview";
+function screen(n){if(n==="report"&&!R.length)n="book";all("[data-screen]",e=>e.hidden=e.dataset.screen!==n);all("#nav [data-go]",e=>e.setAttribute("aria-pressed",e.dataset.go===n))}
+function tab(t){tabNow=t;const c=cur(),quick=!!c&&c.kind==="Quick"&&t!=="overview";all("[data-tab]",e=>e.setAttribute("aria-selected",e.dataset.tab===t));all("[data-page]",e=>e.hidden=quick||e.dataset.page!==t);$("quickOnly").hidden=!quick}
+function models(){$("model").innerHTML=MODELS[$("tool").value].map(m=>`<option>${m}</option>`).join("")}
+document.addEventListener("click",e=>{
+  const b=e.target.closest("button");if(!b)return;const d=b.dataset;
+  if(d.go){del=0;if(d.go==="report"&&R[0]&&!b.closest("section"))view=R[0].id;draw();screen(d.go)}
+  else if(d.d){dom=d.d;if(!b.closest("#side")){view=R[0].id;$("q").value="";tabNow="words";draw();screen("report")}else{words();$("side").querySelector(`[data-d="${dom}"]`).focus()}}
+  else if(d.genre){genre=d.genre;draw();screen("library")}
+  else if("open" in d){view=R[0].id;tabNow="overview";draw();screen("report")}
+  else if("add" in d){added[view+$("lang").value]=true;words()}
+  else if(d.w){openWord=openWord===d.w?"":d.w;words();const f=document.querySelector(`[data-w="${d.w}"]`);if(f)f.focus()}
+  else if(d.tab)tab(d.tab);
+  else if(d.view){view=+d.view;tabNow="overview";draw();screen("report")}
+  else if(d.top){const i=R.findIndex(r=>r.id==d.top);R.unshift(...R.splice(i,1));del=0;view=R[0].id;draw()}
+  else if(d.del){del=+d.del;draw()}
+  else if("no" in d){del=0;draw()}
+  else if(d.yes){R=R.filter(r=>r.id!=d.yes);del=0;view=R[0]?R[0].id:0;draw()}
+  else if(d.run){R.unshift({id:next,date:"Just now",tool:$("tool").value,model:$("model").value,effort:$("effort").value,kind:d.run,score:6,g:d.run==="Full"?Object.keys(WHY):["Mystery","School life"]});view=next++;$("again").open=false;draw()}
+  else if("bulk" in d){B.forEach(b=>{if(!b.k){b.k="Quick";b.g=b.ng;b.s=b.ns}});if(!R.length){R.push({id:next,date:"Just now",tool:"Claude",model:"Sonnet 5.6",effort:"Default",kind:"Quick",score:6,g:["Mystery","School life"]});view=next++}draw()}
+});
+$("q").oninput=$("sort").onchange=$("lang").onchange=words;$("tool").onchange=models;
+models();draw();screen("book");
+</script>
+
+<h2>What happens when you click</h2>
+<ol>
+  <li class="app"><b>The app reads a copy of the text</b><p>Your EPUB is never changed.</p></li>
+  <li class="app"><b>The app counts</b><p>Word frequency, sentence length and book length, all on your PC. It also picks the words that stand out in this book.</p></li>
+  <li class="ai"><b>Claude or ChatGPT reads the text and the counts</b><p>It judges difficulty, gives readings, sorts the picked words into domains, and picks genres from your list. It may add a genre when none fits. In a Quick report it can ask for another sample, for example if the first was a foreword.</p></li>
+  <li class="ai"><b>It must answer in a fixed JSON format</b><p>“Unknown” is allowed, so it doesn’t have to guess a reading.</p></li>
+  <li class="app"><b>The app checks the answer</b><p>Do the words and names appear in the book? Do readings match its furigana and your dictionaries? Is a “new” genre really new?</p></li>
+  <li class="app"><b>The report is saved</b><p>If something fails, you see the error and can retry. Nothing is saved as a report.</p></li>
+  <li class="ai"><b>Later, if you want: Add definitions</b><p>You pick English or monolingual, and the AI writes definitions that fit the book.</p></li>
+</ol>
+
+<h2>What gets saved</h2>
+<div class="two">
+  <div>
+    <p>One database row per report, so older reports stay in the history. The full JSON is kept, so new screens can use it later without analysing the book again.</p>
+    <p class="soft">Difficulty, domains and genres are also stored separately for sorting and filtering. Reports never overwrite your own tags, series or corrections.</p>
+  </div>
+  <div class="panel"><pre>book + version of its file
+tool, model, effort, date
+prompt version, full or quick
+<span class="ai">difficulty   6
+domains      school, sea, crime
+genres       mystery, girls’ love</span>
+full report  { <span class="ai">words, readings, domains,
+               names, explanations</span>,
+               <span class="app">counts</span> }
+added later  <span class="ai">definitions, per language</span></pre></div>
+</div>
+
+<h2>Where we are</h2>
+<div class="two">
+  <div>
+    <h3>Settled</h3>
+    <ul>
+      <li>Use the Claude and Codex command-line tools</li>
+      <li>Choose tool, model and effort from dropdowns</li>
+      <li>Books may be sent to your own AI accounts</li>
+      <li>Save the results, using forced JSON</li>
+      <li>Domains are clickable and show their vocabulary</li>
+      <li>Long lists get their own page, not one crowded window</li>
+      <li>Genres are separate from domains, and the AI may add one</li>
+      <li>Quick is for choosing a book, Full for preparing to read it</li>
+      <li>Explanations are in English, difficulty is 1–10</li>
+      <li>The AI gives readings; definitions are added later with a separate button, in the language you pick</li>
+      <li>Clicking a word shows sentences from the book</li>
+      <li>AI-added genres work at once, without approval</li>
+      <li>In a Quick report, the AI may ask for another sample</li>
+      <li>Reruns keep old reports, with a history to view, delete or move to top</li>
+      <li>A library-wide Quick run skips every book that has a report</li>
+    </ul>
+  </div>
+  <div>
+    <h3>Still open</h3>
+    <ul>
+      <li>How long should the vocabulary list in a Full report be? <span class="soft">Suggested: about 300 words</span></li>
+    </ul>
+  </div>
+</div>
+
+<h2>Suggested order</h2>
+<ol>
+  <li><b>Try one book, with no app changes</b><p>Compare two or three models on quality, time and plan usage.</p></li>
+  <li><b>Fix the report format</b><p>Keep what was useful and drop the rest.</p></li>
+  <li><b>Build the button and saved reports</b><p>With report history, progress and cancel.</p></li>
+  <li><b>Add genres and the library filter</b><p>Rename, merge or remove genres.</p></li>
+  <li><b>Later: Quick over the library</b><p>Started by you, in batches you can pause.</p></li>
+  <li><b>Later: explain a sentence in the reader</b><p>Uses the same connection, with a plain-text answer.</p></li>
+</ol>
+</main>
+</body>
+</html>

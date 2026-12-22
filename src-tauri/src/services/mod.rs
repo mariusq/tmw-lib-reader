@@ -1,3 +1,11 @@
+pub mod ai;
+pub mod ai_progress;
+pub mod ai_quiz;
+pub mod ai_recap;
+pub mod ai_report;
+pub mod ai_sentence;
+pub mod book_text;
+pub mod catalog_text;
 pub mod dictionary;
 pub mod logging;
 pub mod metadata;

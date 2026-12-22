@@ -56,7 +56,7 @@ pub(crate) fn event(c:&Connection,book:Option<i64>,mut op:Value)->rusqlite::Resu
     } else if kind=="lookup" {lookups=1} else {return Err(rusqlite::Error::InvalidQuery)}
     if let Some(book)=book {
         c.execute("INSERT INTO reading_activity(day,book_id,device,milliseconds,characters) VALUES(?1,?2,'combined',?3,?4) ON CONFLICT(day,book_id,device) DO UPDATE SET milliseconds=milliseconds+excluded.milliseconds,characters=characters+excluded.characters",params![day,book,time,chars])?;
-        let (public,title):(String,String)=c.query_row("SELECT c.public_id,COALESCE(NULLIF(o.title,''),b.discovered_title,b.file_name) FROM books b JOIN companion_books c ON c.book_id=b.id LEFT JOIN book_overrides o ON o.book_id=b.id WHERE b.id=?1",[book],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let (public,title):(String,String)=c.query_row("SELECT c.public_id,COALESCE(NULLIF(o.title,''),am.title,b.discovered_title,b.file_name) FROM books b JOIN companion_books c ON c.book_id=b.id LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id WHERE b.id=?1",[book],|r|Ok((r.get(0)?,r.get(1)?)))?;
         op["bookId"]=json!(public);op["title"]=json!(title.chars().take(1000).collect::<String>());
     }
     if lookups>0 {c.execute("INSERT INTO reading_lookup_activity VALUES(?1,1) ON CONFLICT(day) DO UPDATE SET lookups=lookups+1",[day])?;}

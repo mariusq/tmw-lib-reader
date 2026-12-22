@@ -8,6 +8,7 @@ import { adaptChunkLookup } from "../../../packages/reader-core/DictionaryGlossa
 export type LookupResult = Pick<LookupResponse, "target"> & {
   entries: (Pick<DictionaryEntry, "term" | "reading" | "definitions"> & { provenance?: ChunkDictionaryEntry["provenance"] })[];
   groups?: ChunkLookupResponse["groups"];
+  matchedSpan?: { start: number; end: number };
   elapsedMs: number;
   dictionaryBytes: number;
 };

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LocalBook } from "./localBook";
+import AiReport from "./AiReport";
 import SavedPassages from "./SavedPassages";
 import { readSeriesConfidence, type SeriesConfidence } from "./seriesPreferenceStorage";
 
@@ -20,8 +21,9 @@ export type Book = {
   download?: { file: string; version: string; bytes: number };
   seriesCard?: { key: string; name: string; count: number };
   copyGroup?: { key: string; count: number };
+  ai?: { difficulty: number; genres: string[] };
 };
-type Page = { items: Book[]; next: number | null; ns: string; namespaces: string[]; seriesReady?: boolean };
+type Page = { items: Book[]; next: number | null; ns: string; namespaces: string[]; genres?: string[]; seriesReady?: boolean };
 type Job = { busy: boolean; message: string; done?: number; total?: number };
 let nextCoverToken = 0;
 const mobile = <T,>(args: Record<string, unknown>) => invoke<T>("mobile_storage", { args });
@@ -107,6 +109,8 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
   const [filter, setFilter] = useState("");
   const [tag, setTag] = useState("");
   const [collection, setCollection] = useState("");
+  const [genre, setGenre] = useState("");
+  const [reportBook, setReportBook] = useState<Book>();
   const [ns, setNs] = useState("");
   const [offset, setOffset] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -125,7 +129,7 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
     let disposed = false;
     queueMicrotask(() => {
       if (disposed) return;
-      setFilter(homeFilter.filter); setQuery(""); setTag(""); setCollection(""); setOffset(0); setSelectedSeries(undefined); seriesRef.current = undefined;
+      setFilter(homeFilter.filter); setQuery(""); setTag(""); setCollection(""); setGenre(""); setOffset(0); setSelectedSeries(undefined); seriesRef.current = undefined;
     });
     return () => { disposed = true; };
   }, [homeFilter]);
@@ -141,6 +145,23 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
     window.addEventListener("popstate", back);
     return () => { window.removeEventListener("tmw-series-preferences", update); window.removeEventListener("popstate", back); };
   }, []);
+  useEffect(() => {
+    const back = () => { if (!history.state?.tmwAiReport) setReportBook(undefined); };
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
+  const reportMade = useCallback(() => setRefresh(value => value + 1), []);
+  function openReport(book: Book) {
+    setReportBook(book);
+    history.pushState({ ...history.state, tmwAiReport: true }, "");
+  }
+  function showGenre(name: string) {
+    setGenre(name); setQuery(""); setTag(""); setCollection(""); setFilter(""); setOffset(0);
+    // A genre covers the whole library, so an open series closes too.
+    returnView.current = undefined;
+    history.go(seriesRef.current ? -2 : -1);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
   function openSeries(book: Book) {
     if (!book.seriesCard) return;
     returnView.current = { page, offset, scrollY: window.scrollY, refresh, confidence: seriesConfidence };
@@ -198,6 +219,7 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
         offset,
         tags: selectedSeries ? "" : tag,
         collections: selectedSeries ? "" : collection,
+        genre: selectedSeries ? "" : genre,
         ...((selectedSeries?.ns || ns) ? { ns: selectedSeries?.ns || ns } : {}),
         consolidateSeries, seriesConfidence, selectedSeries: selectedSeries?.key ?? "", groupCopies,
       })
@@ -217,7 +239,7 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
       disposed = true;
       clearTimeout(timer);
     };
-  }, [query, sort, filter, offset, tag, collection, ns, refresh, active, consolidateSeries, seriesConfidence, selectedSeries, groupCopies]);
+  }, [query, sort, filter, offset, tag, collection, genre, ns, refresh, active, consolidateSeries, seriesConfidence, selectedSeries, groupCopies]);
   useEffect(() => {
     if (!active) return;
     let disposed = false;
@@ -294,7 +316,9 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
               {book.download ? "On device" : book.available ? "PC copy" : "Source unavailable"}
               {book.deleted ? " · Removed from PC catalog" : ""}
             </p>
+            {book.ai && <div className="text-xs text-amber-200">Difficulty {book.ai.difficulty}/10{book.ai.genres.length > 0 && ` · ${book.ai.genres.join(", ")}`}</div>}
             <div className="book-actions">
+              {(book.ai || (book.available && !book.deleted)) && <button className="control" onClick={() => openReport(book)}>{book.ai ? "AI report" : "Make AI report"}</button>}
               <button className="control" onClick={() => setNotesBook(book)}>
                 Notes
               </button>
@@ -452,6 +476,12 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
               ))}
             </select>
           )}
+          {(!!page.genres?.length || genre) && (
+            <select aria-label="Genre" className="control bg-slate-800" value={genre} onChange={(e) => { setGenre(e.target.value); setOffset(0); }}>
+              <option value="">All genres</option>
+              {[...new Set([...(page.genres ?? []), ...(genre ? [genre] : [])])].map((name) => <option key={name}>{name}</option>)}
+            </select>
+          )}
           <input
             aria-label="Tag name"
             placeholder="Exact tag name"
@@ -474,6 +504,7 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
           />
         </div>
       </details>
+      {genre && <p className="flex items-center gap-3">Genre: {genre}<button className="control" onClick={() => { setGenre(""); setOffset(0); }}>Show all</button></p>}
       </>}
       {consolidateSeries && !selectedSeries && page.seriesReady===false && <p className="text-sm text-amber-200">Refresh from an updated PC to load inferred series groups. Existing series labels still work.</p>}
       <p role="status" aria-live="polite">{loading ? "Updating results…" : selectedSeries ? `${page.items.length} title rows on this page` : consolidateSeries ? `${page.items.filter(book => book.seriesCard).length} series · ${page.items.filter(book => !book.seriesCard).length} individual books on this page` : `${page.items.length} books on this page`}</p>
@@ -481,6 +512,7 @@ export default function Catalog({ onOpen, active = true, homeFilter }: { onOpen:
       {page.items.map(book => !selectedSeries && book.seriesCard ? <article key={`series:${book.ns}:${book.seriesCard.key}`} className="book-card series-card"><button className="series-card-button" onClick={() => openSeries(book)}><span className="series-badge">Series</span><Cover book={book} generation={coverGeneration} showCovers={showCovers && active} /><span className="min-w-0"><span className="block font-semibold">{book.seriesCard.name}</span><span className="mt-1 block text-xs text-slate-400">{book.creator}</span><span className="mt-2 block text-sm text-amber-200">{book.seriesCard.count} books · View series →</span></span></button></article> : renderBook(book))}
       </div>
       {!page.items.length && <p>No local results. Pair under Settings, then refresh.</p>}
+      {reportBook && <AiReport key={`${reportBook.ns}:${reportBook.id}`} book={reportBook} onClose={() => history.back()} onGenre={showGenre} onChanged={reportMade} />}
       {notesBook && (
         <section className="rounded border border-slate-700 p-3">
           <p>{notesBook.title}</p>

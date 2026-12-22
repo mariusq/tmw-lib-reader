@@ -14,8 +14,19 @@ import { dictionaryTextAt, japaneseWordAt } from "./dictionaryText";
 import { readerRenditionOptions } from "./readerConfig";
 import { turnReaderPage } from "./readerNavigation";
 import { readerProgress, type ProgressLocation } from "./readerProgress";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { sentenceAt } from "./passageContext";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { passageAt, sentenceAt, type Passage } from "./passageContext";
+import { SentenceAnalysis } from "../../../packages/reader-core/SentenceAnalysis";
+import { StorySoFar } from "../../../packages/reader-core/StorySoFar";
+import { pageStart, useStorySoFar } from "../../../packages/reader-core/useStorySoFar";
+import { ChapterQuiz, QuizOffer } from "../../../packages/reader-core/ChapterQuiz";
+import { Chapters, type ChapterBook, type QuizScopes } from "../../../packages/reader-core/chapterText";
+import { useChapterQuiz } from "../../../packages/reader-core/useChapterQuiz";
+import { useQuizOffer } from "../../../packages/reader-core/useQuizOffer";
+import { useSentenceAnalysis } from "../../../packages/reader-core/useSentenceAnalysis";
+import { desktopAi } from "./desktopAi";
+import { closeReaderMenus } from "./closeReaderMenus";
+import { ReaderMenu } from "./ReaderMenu";
 import { SavedPassages } from "../../components/SavedPassages";
 import { LookupHistory } from "../../components/LookupHistory";
 import { portableDictionaryId } from "../../../packages/reader-core/dictionaryLookup";
@@ -27,6 +38,8 @@ import { PositionSync, type PositionSnapshot } from "./positionSync";
 
 type ReaderBook = { id: number; filePath: string; title: string; contentKey: string };
 type Theme = ReaderTheme;
+/** Reads the text around a click; `back` leads from the click to the start of the word. */
+type ReadPassage = (back: number, before: number, after: number) => Passage & { position: number } | null;
 const FONT_MIN = 80;
 const FONT_MAX = 180;
 
@@ -86,7 +99,6 @@ function ReaderSession({
   const [image, setImage] = useState<string>();
   const [jumps, setJumps] = useState<string[]>([]);
   const [full, setFull] = useState(false);
-  const typePanel = useRef<HTMLDetailsElement>(null);
   const help = useRef<HTMLDialogElement>(null);
   const peek = usePeek(rendition);
   const [readerBook, setReaderBook] = useState<ReaderBook | null>(null);
@@ -122,7 +134,40 @@ function ReaderSession({
   const [passageNote, setPassageNote] = useState("");
   const [passageMessage, setPassageMessage] = useState<string | null>(null);
   const [savingPassage, setSavingPassage] = useState(false);
-  const [selection, setSelection] = useState<{ surface: string; cfi: string } | null>(null);
+  const [selection, setSelection] = useState<{ surface: string; cfi: string; passage: ReadPassage; back: number } | null>(null);
+  const ai = useMemo(() => desktopAi(bookId), [bookId]);
+  const sentenceAnalysis = useSentenceAnalysis(ai);
+  // The same word on the same spot keeps its answer while the book is open.
+  const analysisKey = useMemo(() => {
+    const place = selection?.passage(selection.back, 0, 0);
+    return place && selection ? `${selection.cfi.split("!")[0]}|${place.position}|${place.sentence}` : "";
+  }, [selection]);
+  const analysis = analysisKey ? sentenceAnalysis.entries[analysisKey] : undefined;
+  function analyzeSentence() {
+    if (!selection || !analysisKey || (analysis && !analysis.error)) return;
+    void sentenceAnalysis.start(analysisKey, selection.surface, (before, after) => selection.passage(selection.back, before, after));
+  }
+  const storySoFar = useStorySoFar(ai);
+  const [recapOpen, setRecapOpen] = useState(false);
+  const quiz = useChapterQuiz(ai);
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [quizSetup, setQuizSetup] = useState<{ scopes: QuizScopes | null; questions: number }>();
+  const { offer: quizOffer, dismiss: dismissQuizOffer, turning: turningPage } = useQuizOffer(async () =>
+    !!(await invoke<{ quiz_offer?: boolean }>("reader_ai_options", { tool: "claude" })).quiz_offer);
+  const readChapters = () => (book.current ? new Chapters(book.current as unknown as ChapterBook, chapters) : null);
+  function openQuiz() {
+    const view = rendition.current;
+    setQuizSetup(undefined);
+    void Promise.all([
+      view ? readChapters()?.read(view) : null,
+      invoke<{ quiz_questions?: number }>("reader_ai_options", { tool: "claude" }).catch(() => null),
+    ]).catch(() => [null, null] as const).then(([scopes, options]) => setQuizSetup({ scopes: scopes ?? null, questions: options?.quiz_questions ?? 5 }));
+    dismissQuizOffer();
+    setQuizOpen(true);
+    setRecapOpen(false);
+    setPassagesOpen(false);
+    setHistoryOpen(false);
+  }
   const lookupGeneration = useRef(0);
   const dictionaryPopup = useRef<HTMLElement | null>(null);
   const dismissDictionary = () => { lookupGeneration.current++; setDictionaryOpen(false); };
@@ -203,12 +248,12 @@ function ReaderSession({
     }
   }
 
-  async function lookupTarget(text: string, offset: number, cfi: string) {
+  async function lookupTarget(text: string, offset: number, cfi: string, passage: ReadPassage) {
     const generation = ++lookupGeneration.current;
     const activityGeneration = invoke<unknown>("get_reading_activity_generation").catch(() => undefined);
     setLookupCount(null);
     setHistoryError(null);
-    setSelection({ surface: japaneseWordAt(text, offset), cfi });
+    setSelection({ surface: japaneseWordAt(text, offset), cfi, passage, back: 0 });
     setSentence(sentenceAt(text, offset));
     setPassageNote("");
     setPassageMessage(null);
@@ -220,7 +265,7 @@ function ReaderSession({
       const { target } = response;
       const entries = response.groups.flatMap(group => group.matches.map(match => match.entry));
       if (generation !== lookupGeneration.current) return;
-      setSelection({ surface: target.surface, cfi });
+      setSelection({ surface: target.surface, cfi, passage, back: Math.max(0, offset - response.matchedSpan.start) });
       setDictionaryQuery(target.surface);
       setDictionaryOpen(true);
       setDictionaryError(null);
@@ -273,6 +318,7 @@ function ReaderSession({
     const view = rendition.current;
     if (!view) return;
     const recordCharacters = prepareActivityAdvance.current();
+    const turned = turningPage(fixed || !chaptersReady ? null : readChapters(), view, () => rendition.current === view);
     try {
       await navigate(view, () => turnReaderPage(view, "next", {
         location: () => view.currentLocation(),
@@ -286,6 +332,7 @@ function ReaderSession({
         },
       }));
       recordCharacters();
+      turned();
     } catch (reason) {
       setError(`Could not turn the page: ${String(reason)}`);
     }
@@ -316,8 +363,7 @@ function ReaderSession({
 
   useEffect(() => {
     const outside = (event: PointerEvent) => {
-      const panel = typePanel.current;
-      if (panel?.open && !panel.contains(event.target as Node)) panel.open = false;
+      closeReaderMenus(event.target as Node);
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
@@ -443,7 +489,7 @@ function ReaderSession({
           applyAppearance(view, theme, fontSize, fixedLayout.current);
           attachDictionaryHandlers(view, dictionaryEnabled, dictionaryModifier, lookupTarget, () => {
             dismissDictionary();
-            if (typePanel.current) typePanel.current.open = false;
+            closeReaderMenus();
           }, setImage);
         });
         for (const event of ["keydown", "keyup"]) {
@@ -507,6 +553,13 @@ function ReaderSession({
         if (key === "r") peek.setActive(false);
         return;
       }
+      if (dictionaryOpen && analysisKey && event.ctrlKey && key === "enter" && !event.isComposing) {
+        event.preventDefault();
+        // The search box would otherwise start a new lookup.
+        event.stopPropagation();
+        if (!event.repeat) analyzeSentence();
+        return;
+      }
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || image || help.current?.open) return;
       const target = event.target as HTMLElement | null;
       const opened = document.querySelector<HTMLDetailsElement>(".desktop-reader details[open]");
@@ -517,13 +570,16 @@ function ReaderSession({
         else if (dictionaryManagerOpen) setDictionaryManagerOpen(false);
         else if (historyOpen) setHistoryOpen(false);
         else if (passagesOpen) setPassagesOpen(false);
+        else if (recapOpen) setRecapOpen(false);
+        else if (quizOpen) setQuizOpen(false);
+        else if (quizOffer) dismissQuizOffer();
         else if (opened) opened.open = false;
         else if (full) setFull(false);
         else onClose();
         return;
       }
       if (target?.closest?.("input,textarea,select,[contenteditable]") ||
-          dictionaryManagerOpen || historyOpen || passagesOpen || dictionaryOpen ||
+          dictionaryManagerOpen || historyOpen || passagesOpen || recapOpen || quizOpen || dictionaryOpen ||
           (key === " " && target?.closest?.("button,summary,a"))) return;
       const vertical = writing === "vertical-rl";
       if (key === "pagedown" || key === " " || key === (vertical ? "arrowleft" : "arrowright")) void advance();
@@ -577,6 +633,7 @@ function ReaderSession({
           <dt>T / J</dt><dd>Chapters / Jump back</dd>
           <dt>F / Hold R</dt><dd>Hide or show furigana / Peek</dd>
           <dt>D</dt><dd>Search dictionary</dd>
+          <dt>Ctrl+Enter</dt><dd>Analyze the looked-up word's sentence with AI</dd>
           <dt>F11</dt><dd>Toggle fullscreen</dd>
           <dt>?</dt><dd>Show shortcuts</dd>
           <dt>Esc</dt><dd>Dismiss, exit fullscreen or close book</dd>
@@ -628,82 +685,82 @@ function ReaderSession({
                 if (rendition.current === view) setError(`Could not open chapter: ${String(reason)}`);
               }).finally(() => { if (rendition.current === view) setChapterPending(false); });
             }} />
-          <button
-            className="reader-control"
-            aria-expanded={historyOpen}
-            title="Show lookup history"
-            onClick={() => {
-              setHistoryOpen((value) => !value);
-              setPassagesOpen(false);
-            }}
-          >
-            Lookup history
-          </button>
-          <button className="reader-control" aria-expanded={passagesOpen} title="Show saved passages" onClick={() => setPassagesOpen((value) => !value)}>
-            Saved passages
-          </button>
-          <button
-            className="reader-control"
-            disabled={busy}
-            aria-pressed={finished}
-            onClick={() => {
-              void invoke("set_reader_finished", { bookId, finished: !finished })
-                .then(() => { setFinished(!finished); setStatusRevision(value => value + 1); })
-                .catch((reason) => setError(String(reason)));
-            }}
-          >
-            {finished ? "Finished · Mark unfinished" : "Mark finished"}
-          </button>
-          {!busy && !error && <ReadingStatus compact key={statusRevision} bookId={bookId} onChanged={() => { void invoke<{status: string}>("get_reading_state", { bookId }).then(state => setFinished(state.status === "finished")); }} />}
-          {!fixed && <details ref={typePanel} className="reader-type">
-            <summary className="reader-control">Typography</summary>
-            <div>
-              <div className="mb-4 flex items-center justify-between">
-                <strong>Typography</strong>
-                <button className="reader-control" onClick={() => { if (typePanel.current) typePanel.current.open = false; }}>Done</button>
+          {!fixed && <ReaderMenu label="✦ AI" title="AI help">
+            <button className="reader-menu-item" disabled={busy || !!error} aria-expanded={recapOpen}
+              onClick={() => { closeReaderMenus(); setRecapOpen((value) => !value); setPassagesOpen(false); setHistoryOpen(false); setQuizOpen(false); }}>
+              Story so far
+            </button>
+            <button className="reader-menu-item" disabled={busy || !!error} aria-expanded={quizOpen}
+              onClick={() => { closeReaderMenus(); if (quizOpen) setQuizOpen(false); else openQuiz(); }}>
+              Chapter quiz
+            </button>
+            <p className="reader-menu-note">To explain a sentence, {dictionaryModifier === "alt" ? "Alt" : "Ctrl"}-click a word in it.</p>
+          </ReaderMenu>}
+          <ReaderMenu label="Aa" title="Text and appearance">
+            <div className="reader-menu-row">
+              <span>Text size</span>
+              <div className="flex items-center" role="group" aria-label="Text size">
+                <button className="reader-control" onClick={() => setFontSize((size) => Math.max(FONT_MIN, size - 10))}
+                  aria-label="Decrease font size" title="Decrease text size" disabled={fontSize <= FONT_MIN}>A−</button>
+                <span className="w-12 text-center text-xs tabular-nums">{fontSize}%</span>
+                <button className="reader-control" onClick={() => setFontSize((size) => Math.min(FONT_MAX, size + 10))}
+                  aria-label="Increase font size" title="Increase text size" disabled={fontSize >= FONT_MAX}>A+</button>
               </div>
-              <TypographyControls value={typography} change={setTypography} />
             </div>
-          </details>}
-          <div className="reader-font-group flex items-center" role="group" aria-label="Text size">
-          <button
-            className="reader-control"
-            onClick={() => setFontSize((size) => Math.max(FONT_MIN, size - 10))}
-            aria-label="Decrease font size"
-            title="Decrease text size"
-            disabled={fontSize <= FONT_MIN}
-          >
-            A−
-          </button>
-          <span className="w-12 text-center text-xs tabular-nums">{fontSize}%</span>
-          <button
-            className="reader-control"
-            onClick={() => setFontSize((size) => Math.min(FONT_MAX, size + 10))}
-            aria-label="Increase font size"
-            title="Increase text size"
-            disabled={fontSize >= FONT_MAX}
-          >
-            A+
-          </button>
-          </div>
-          <label className="reader-control flex items-center gap-2"><input type="checkbox" checked={hideFurigana} onChange={toggleFurigana} />Hide furigana</label>
-          {hideFurigana && !fixed && <PeekButton {...peek} />}
-          <select className="reader-control" aria-label="Writing direction" value={writing} onChange={(event) => { localStorage.setItem(READER_WRITING_KEY, event.target.value); setWriting(readerWriting(event.target.value)); }}><option value="horizontal-tb">Horizontal left to right</option><option value="vertical-rl">Vertical right to left</option></select>
-          <select className="reader-control" aria-label="Reading theme" value={theme}
-            title="Reading theme"
-            style={{ colorScheme: readerThemes[theme].dark ? "dark" : "light", backgroundColor: readerThemes[theme].background, color: readerThemes[theme].foreground }}
-            onChange={(event) => setTheme(readerTheme(event.target.value, "dark"))}>
-            {Object.entries(readerThemes).map(([value, palette]) =>
-              <option key={value} value={value} style={{ backgroundColor: readerThemes[theme].background, color: readerThemes[theme].foreground }}>{palette.label}</option>)}
-          </select>
-          <button
-            className="reader-control"
-            aria-pressed={dictionaryEnabled}
-            title={`Word lookup: ${dictionaryModifier === "alt" ? "Alt" : "Ctrl"}-click text`}
-            onClick={() => setDictionaryEnabled((value) => !value)}
-          >
-            Dictionary {dictionaryEnabled ? "on" : "off"}
-          </button>
+            <label className="reader-menu-row">
+              <span>Theme</span>
+              <select className="reader-control" aria-label="Reading theme" value={theme}
+                style={{ colorScheme: readerThemes[theme].dark ? "dark" : "light" }}
+                onChange={(event) => setTheme(readerTheme(event.target.value, "dark"))}>
+                {Object.entries(readerThemes).map(([value, palette]) => <option key={value} value={value}>{palette.label}</option>)}
+              </select>
+            </label>
+            <label className="reader-menu-row">
+              <span>Direction</span>
+              <select className="reader-control" aria-label="Writing direction" value={writing}
+                onChange={(event) => { localStorage.setItem(READER_WRITING_KEY, event.target.value); setWriting(readerWriting(event.target.value)); }}>
+                <option value="horizontal-tb">Horizontal</option>
+                <option value="vertical-rl">Vertical</option>
+              </select>
+            </label>
+            <label className="reader-menu-row"><span>Hide furigana</span><input type="checkbox" checked={hideFurigana} onChange={toggleFurigana} /></label>
+            {!fixed && <div className="reader-menu-group reader-menu-type"><TypographyControls value={typography} change={setTypography} /></div>}
+          </ReaderMenu>
+          <ReaderMenu label="More" title="More">
+            <button className="reader-menu-item" aria-expanded={passagesOpen}
+              onClick={() => { closeReaderMenus(); setPassagesOpen((value) => !value); setRecapOpen(false); setQuizOpen(false); }}>
+              Saved passages
+            </button>
+            <button className="reader-menu-item" aria-expanded={historyOpen}
+              onClick={() => { closeReaderMenus(); setHistoryOpen((value) => !value); setPassagesOpen(false); setRecapOpen(false); setQuizOpen(false); }}>
+              Lookup history
+            </button>
+            <div className="reader-menu-group">
+              {!busy && !error && <div className="reader-menu-row"><span>Status</span><ReadingStatus compact key={statusRevision} bookId={bookId} onChanged={() => { void invoke<{status: string}>("get_reading_state", { bookId }).then(state => setFinished(state.status === "finished")); }} /></div>}
+              <button className="reader-menu-item" disabled={busy} aria-pressed={finished}
+                onClick={() => {
+                  void invoke("set_reader_finished", { bookId, finished: !finished })
+                    .then(() => { setFinished(!finished); setStatusRevision(value => value + 1); })
+                    .catch((reason) => setError(String(reason)));
+                }}>
+                {finished ? "Finished · Mark unfinished" : "Mark finished"}
+              </button>
+            </div>
+            <div className="reader-menu-group">
+              <label className="reader-menu-row"><span>Look up clicked words</span><input type="checkbox" checked={dictionaryEnabled} onChange={() => setDictionaryEnabled((value) => !value)} /></label>
+              <label className="reader-menu-row">
+                <span>Look up with</span>
+                <select className="reader-control" value={dictionaryModifier} onChange={(event) => setDictionaryModifier(event.target.value === "ctrl" ? "ctrl" : "alt")}>
+                  <option value="alt">Alt-click</option>
+                  <option value="ctrl">Ctrl-click</option>
+                </select>
+              </label>
+              <button className="reader-menu-item" aria-expanded={dictionaryManagerOpen} onClick={() => { closeReaderMenus(); setDictionaryManagerOpen(value => !value); }}>Manage dictionaries</button>
+            </div>
+            <div className="reader-menu-group">
+              <button className="reader-menu-item" onClick={() => { closeReaderMenus(); help.current?.showModal(); }}>Keyboard shortcuts</button>
+            </div>
+          </ReaderMenu>
           <button className="reader-control" title="Close reader (Esc)" onClick={onClose}>
             Close
           </button>
@@ -731,7 +788,7 @@ function ReaderSession({
         {dictionaryOpen && (
           <aside
             style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground }}
-            className={`dictionary-popup ${readerThemes[theme].dark ? "bg-stone-900 text-stone-100" : "bg-white text-stone-900"}`}
+            className={`dictionary-popup ${analysis ? "dictionary-popup-wide" : ""} ${readerThemes[theme].dark ? "bg-stone-900 text-stone-100" : "bg-white text-stone-900"}`}
             ref={dictionaryPopup}
             aria-label="Offline dictionary"
           >
@@ -755,6 +812,14 @@ function ReaderSession({
                 ×
               </button>
             </div>
+            {analysisKey && !analysis && (
+              <div className="mt-3">
+                <button className="reader-control" title="Explain this sentence and word (Ctrl+Enter)" onClick={analyzeSentence}>
+                  ✦ Analyze with AI
+                </button>
+              </div>
+            )}
+            {analysis && <SentenceAnalysis key={analysisKey} analysis={analysis} onAsk={question => void sentenceAnalysis.ask(analysisKey, analysis, question)} onCancel={sentenceAnalysis.cancel} onRetry={analyzeSentence} />}
             {dictionaryError && <p className="mt-3 text-sm text-red-400">{dictionaryError}</p>}
             {lookupCount !== null && (
               <p className="mt-2 text-xs opacity-70">
@@ -833,6 +898,30 @@ function ReaderSession({
             />
           </aside>
         )}
+        {recapOpen && (
+          <aside
+            style={{ background: readerThemes[theme].background }}
+            className={`absolute inset-y-0 right-0 z-10 w-full max-w-xl overflow-y-auto p-5 ${readerThemes[theme].dark ? "bg-stone-900" : "bg-white"}`}
+          >
+            <button className="reader-control mb-4" onClick={() => setRecapOpen(false)}>
+              Close recap
+            </button>
+            <StorySoFar state={storySoFar.state} onStart={() => void storySoFar.start(pageStart(rendition.current), progress)} onCancel={storySoFar.cancel} />
+          </aside>
+        )}
+        {quizOpen && (
+          <aside
+            style={{ background: readerThemes[theme].background }}
+            className={`absolute inset-y-0 right-0 z-10 w-full max-w-xl overflow-y-auto p-5 ${readerThemes[theme].dark ? "bg-stone-900" : "bg-white"}`}
+          >
+            <button className="reader-control mb-4" onClick={() => setQuizOpen(false)}>
+              Close quiz
+            </button>
+            <ChapterQuiz quiz={quiz} scopes={quizSetup?.scopes} questions={quizSetup?.questions ?? 5} />
+          </aside>
+        )}
+        {quizOffer && !quizOpen && !busy && <QuizOffer chapter={quizOffer} onDismiss={dismissQuizOffer}
+          onAccept={() => { openQuiz(); void quiz.start(quizOffer); }} />}
         {historyOpen && (
           <aside
             style={{ background: readerThemes[theme].background }}
@@ -862,12 +951,8 @@ function ReaderSession({
       >
         <div className="flex flex-wrap items-center gap-2">
           <button className="reader-control" onClick={() => setFull(!full)}>{full ? "Exit fullscreen" : "Fullscreen"}</button>
-          <button className="reader-control" title="Reader shortcuts" onClick={() => help.current?.showModal()}>Shortcuts</button>
+          {hideFurigana && !fixed && <PeekButton {...peek} />}
           {!!jumps.length && <button className="reader-control" onClick={jumpBack}>Jump back</button>}
-          <button className="reader-control" onClick={() => setDictionaryManagerOpen(value => !value)} aria-expanded={dictionaryManagerOpen}>Manage dictionaries</button>
-          <button className="reader-control" onClick={() => setDictionaryModifier((value) => (value === "alt" ? "ctrl" : "alt"))}>
-            Trigger: {dictionaryModifier === "alt" ? "Alt-click" : "Ctrl-click"}
-          </button>
         </div>
         <nav className="flex items-center gap-2" aria-label="Page navigation">
           <button className="reader-control" aria-label={writing === "vertical-rl" ? "Next page" : "Previous page"} disabled={!!error || busy}
@@ -919,7 +1004,7 @@ function attachDictionaryHandlers(
   rendition: Rendition,
   enabled: boolean,
   modifier: "alt" | "ctrl",
-  lookup: (text: string, offset: number, cfi: string) => Promise<void>,
+  lookup: (text: string, offset: number, cfi: string, passage: ReadPassage) => Promise<void>,
   dismiss: () => void,
   showImage: (src: string) => void,
 ) {
@@ -944,7 +1029,9 @@ function attachDictionaryHandlers(
         event.preventDefault();
         let cfi = "";
         try { const range = document.createRange(); range.setStart(point.node, point.offset); range.collapse(true); cfi = content.cfiFromRange(range); } catch { /* Excerpts can be saved without an anchor. */ }
-        void lookup(raw, offset, cfi);
+        const passage: ReadPassage = (back, before, after) =>
+          passageAt(document.body ?? document.documentElement, point.node, point.offset, back, before, after);
+        void lookup(raw, offset, cfi, passage);
       }
     }, true);
   }

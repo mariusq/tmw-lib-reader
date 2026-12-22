@@ -16,9 +16,17 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(not(test))]
 const PORT: u16 = 47831;
+/// Tests must also run while the app itself is open.
+#[cfg(test)]
+const PORT: u16 = 47839;
 const MAX_REQUEST: usize = 16_384;
 const MAX_BODY: usize = 65_536;
+/// For AI requests of a paired device: a recap sends the text of the current chapter file.
+const MAX_AI_BODY: usize = 4_000_000;
+/// An AI request holds its connection for a moment while it waits for more text.
+const MAX_CONNECTIONS: usize = 8;
 const MAX_FILE: u64 = 512_000_000;
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -47,6 +55,8 @@ struct PairCode {
     expires: Instant,
     attempts: usize,
 }
+/// Gets the device and the request. What went wrong is part of the answer.
+type AiHandler = Box<dyn Fn(&str, &[u8]) -> Value + Send + Sync>;
 struct Running {
     stop: Arc<AtomicBool>,
     join: std::thread::JoinHandle<()>,
@@ -55,6 +65,7 @@ struct Running {
 pub struct Service {
     running: Mutex<Option<Running>>,
     auth: Arc<Mutex<Auth>>,
+    ai: Arc<std::sync::OnceLock<AiHandler>>,
 }
 #[derive(Default)]
 struct Auth {
@@ -84,11 +95,14 @@ impl Auth {
             .map_err(|_| "Credential storage unavailable".into())
     }
     fn authorized(&self, token: &str) -> bool {
+        self.device(token).is_some()
+    }
+    fn device(&self, token: &str) -> Option<&Device> {
         if token.len() != 64 {
-            return false;
+            return None;
         }
         let digest = hash(token.as_bytes());
-        self.devices.iter().any(|d| {
+        self.devices.iter().find(|d| {
             if d.token_hash.len() != digest.len() {
                 return false;
             }
@@ -102,6 +116,10 @@ impl Auth {
     }
 }
 impl Service {
+    /// This service has no access to the app itself, so the app hands it what answers AI requests.
+    pub fn answer_ai_with(&self, handler: impl Fn(&str, &[u8]) -> Value + Send + Sync + 'static) {
+        let _ = self.ai.set(Box::new(handler));
+    }
     pub fn status(&self) -> Status {
         Status {
             enabled: self.running.lock().unwrap().is_some(),
@@ -144,15 +162,17 @@ impl Service {
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
         let auth = self.auth.clone();
+        let ai = self.ai.clone();
         let join = std::thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
+            let pages = Arc::new(Mutex::new(None));
             while !halt.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
                         if prepare_accepted_socket(&socket).is_err() {
                             continue;
                         }
-                        if active.load(Ordering::Relaxed) >= 4 {
+                        if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
                             let _ = socket.set_write_timeout(Some(Duration::from_secs(1)));
                             let _ = reply(&mut socket, 503, json!({"error":"busy"}));
                             continue;
@@ -162,11 +182,12 @@ impl Service {
                         let auth = auth.clone();
                         let catalog = catalog.clone();
                         let halt = halt.clone();
+                        let (ai, pages) = (ai.clone(), pages.clone());
                         std::thread::spawn(move || {
                             let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
                             let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
                             if let Err((code, message)) =
-                                handle(&mut socket, &catalog, &auth, &halt)
+                                handle(&mut socket, &catalog, &auth, &halt, &ai, &pages)
                             {
                                 let _ = reply(&mut socket, code, json!({"error":message}));
                             }
@@ -250,8 +271,8 @@ struct Request {
     body: Vec<u8>,
     version: Option<String>,
 }
-fn request(s: &mut TcpStream) -> Result<Request, Error> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn request(s: &mut TcpStream, auth: &Mutex<Auth>) -> Result<Request, Error> {
+    let mut deadline = Instant::now() + Duration::from_secs(5);
     let mut bytes = Vec::new();
     let mut b = [0u8; 1];
     while !bytes.ends_with(b"\r\n\r\n") {
@@ -302,7 +323,11 @@ fn request(s: &mut TcpStream) -> Result<Request, Error> {
         }
     }
     if len > MAX_BODY {
-        return Err((413, "body_too_large"));
+        // Only a paired device may send more than a few kilobytes.
+        if first[1] != "/v1/ai" || len > MAX_AI_BODY || !auth.lock().unwrap().authorized(&token) {
+            return Err((413, "body_too_large"));
+        }
+        deadline += Duration::from_secs(25);
     }
     let mut body = vec![0; len];
     let mut read = 0;
@@ -343,8 +368,10 @@ fn handle(
     catalog: &Path,
     auth: &Arc<Mutex<Auth>>,
     stop: &AtomicBool,
+    ai: &std::sync::OnceLock<AiHandler>,
+    pages: &Mutex<Option<Database>>,
 ) -> Result<(), Error> {
-    let r = request(s)?;
+    let r = request(s, auth)?;
     let request_started = Instant::now();
     if stop.load(Ordering::Relaxed) {
         return Err((503, "disabled"));
@@ -404,6 +431,11 @@ fn handle(
         return reply(s, 200, json!({"protocolVersion":1,"revoked":true}))
             .map_err(|_| (500, "response_failed"));
     }
+    if r.path == "/v1/ai" && r.method == "POST" {
+        let device = auth.lock().unwrap().device(&r.token).map(|d| d.id.clone()).ok_or((401, "unauthorized"))?;
+        let answer = ai.get().ok_or((503, "ai_unavailable"))?(&device, &r.body);
+        return reply(s, 200, answer).map_err(|_| (500, "response_failed"));
+    }
     if r.path == "/v1/activity-sync" && r.method == "POST" {
         let q=serde_json::from_slice(&r.body).map_err(|_|(400,"invalid_activity"))?;
         let db=Database::open_api_writer(catalog).map_err(|_|(503,"catalog_busy"))?;
@@ -443,12 +475,18 @@ fn handle(
         let result=db.user_sync(&device,q).map_err(|e|(if e=="catalog_busy"{503}else{409},e))?;
         return reply(s,200,result).map_err(|_|(500,"response_failed"));
     }
-    let db = Database::open_api_reader(catalog).map_err(|_| (503, "catalog_busy"))?;
     if r.path == "/v2/catalog" && r.method == "POST" {
         let q = serde_json::from_slice(&r.body).map_err(|_| (400, "invalid_cursor"))?;
-        let page = db
-            .catalog_page(q)
+        let page = on_prepared(pages, catalog, |db| db.catalog_page(q))?
             .map_err(|e| (if e == "restart_snapshot" { 409 } else { 503 }, e))?;
+        return reply(s, 200, page).map_err(|_| (500, "response_failed"));
+    }
+    let db = Database::open_api_reader(catalog).map_err(|_| (503, "catalog_busy"))?;
+    if r.path == "/v1/ai-reports" && r.method == "POST" {
+        let q = serde_json::from_slice(&r.body).map_err(|_| (400, "invalid_query"))?;
+        let page = db
+            .phone_reports(&q)
+            .map_err(|e| (if e == "invalid_query" { 400 } else { 503 }, e))?;
         return reply(s, 200, page).map_err(|_| (500, "response_failed"));
     }
     if !r.path.starts_with("/v1/") && !r.path.starts_with("/v2/books/") {
@@ -480,7 +518,7 @@ fn handle(
         {
             return Err((400, "query_bounds"));
         }
-        let books = db.browse_books(&q).map_err(|_| (503, "catalog_busy"))?;
+        let books = on_prepared(pages, catalog, |db| db.browse_books(&q))?.map_err(|_| (503, "catalog_busy"))?;
         let mut result = Vec::new();
         for b in books {
             let id = db.public_id(b.id).map_err(|_| (503, "catalog_busy"))?;
@@ -647,6 +685,16 @@ fn handle(
         _ => Err((404, "not_found")),
     }
 }
+/// Preparing the proposals takes longer than a page, so catalog pages share one connection.
+fn on_prepared<T, E>(pages: &Mutex<Option<Database>>, catalog: &Path, read: impl FnOnce(&Database) -> Result<T, E>) -> Result<Result<T, E>, Error> {
+    let mut kept = pages.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if kept.is_none() {
+        let db = Database::open_api_reader(catalog).map_err(|_| (503, "catalog_busy"))?;
+        db.prepare_proposals().map_err(|_| (503, "catalog_busy"))?;
+        *kept = Some(db);
+    }
+    Ok(read(kept.as_ref().unwrap()))
+}
 fn check_client(auth: &Mutex<Auth>, token: &str, stop: &AtomicBool) -> Result<(), Error> {
     if stop.load(Ordering::Relaxed) || !auth.lock().unwrap().authorized(token) {
         Err((401, "unauthorized"))
@@ -720,6 +768,11 @@ mod tests {
         book::{BookOverride, NewBook},
         library_root::NewLibraryRoot,
     };
+    /// Tests that start the service take turns, because they share its port.
+    static SERVICE: Mutex<()> = Mutex::new(());
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        SERVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
     fn http(method: &str, path: &str, token: &str, body: Value, extra: &str) -> (u16, Vec<u8>) {
         let mut socket = TcpStream::connect(("127.0.0.1", PORT)).unwrap();
         socket
@@ -775,6 +828,7 @@ mod tests {
     }
     #[test]
     fn activity_endpoint_authorizes_and_deduplicates_generated_metadata() {
+        let _turn=turn();
         let temp=tempfile::tempdir().unwrap();let catalog=temp.path().join("catalog.sqlite3");
         let db=Database::open(&catalog).unwrap();
         let root=db.add_library_root(NewLibraryRoot{path:"generated-missing",display_name:"fixture"}).unwrap();
@@ -783,13 +837,40 @@ mod tests {
         let service=Service::default();service.enable(catalog,temp.path().join("auth.sqlite3")).unwrap();
         let code=service.pairing_code().unwrap();let (_,paired)=json_response("POST","/v1/pair","",json!({"code":code,"name":"fixture"}));let token=paired["token"].as_str().unwrap();
         let request=json!({"catalogId":ns,"operations":[{"id":"http-activity","kind":"time","bookId":public,"day":"2026-10-14","startMs":10000,"endMs":20000,"milliseconds":10000}]});
+        assert_eq!(json_response("POST", "/v1/ai-reports", "", json!({})).0, 401);
+        assert_eq!(json_response("POST", "/v1/ai-reports", token, json!({"path":"secret"})).0, 400);
+        assert_eq!(json_response("POST", "/v1/ai-reports", token, json!({})).1["items"], json!([]));
         assert_eq!(json_response("POST","/v1/activity-sync","",request.clone()).0,401);
+        // Two catalog pages share a connection, and a stale cursor does not break it.
+        for _ in 0..2 {assert_eq!(json_response("POST", "/v2/catalog", token, json!({})).1["items"].as_array().unwrap().len(), 1);}
+        assert_eq!(json_response("POST", "/v2/catalog", token, json!({"epoch":"old","delta":true})).0, 409);
+        assert_eq!(json_response("POST", "/v2/catalog", token, json!({})).0, 200);
         let (status,first)=json_response("POST","/v1/activity-sync",token,request.clone());assert_eq!(status,200,"{first}");assert_eq!(first["acknowledged"],json!(["http-activity"]));
         let (status,retry)=json_response("POST","/v1/activity-sync",token,request);assert_eq!(status,200);assert_eq!(retry["events"],first["events"]);
         service.disable();
     }
     #[test]
+    fn only_a_paired_device_reaches_the_ai_and_may_send_a_chapter() {
+        let _turn = turn();
+        let temp = tempfile::tempdir().unwrap();
+        let service = Service::default();
+        let (catalog, store) = (temp.path().join("catalog.sqlite3"), temp.path().join("auth.sqlite3"));
+        service.enable(catalog, store).unwrap();
+        let code = service.pairing_code().unwrap();
+        let (_, paired) = json_response("POST", "/v1/pair", "", json!({"code":code,"name":"fixture"}));
+        let token = paired["token"].as_str().unwrap();
+        assert_eq!(json_response("POST", "/v1/ai", token, json!({})).0, 503);
+        service.answer_ai_with(|device, body| json!({"device":device,"bytes":body.len()}));
+        let chapter = json!({"text":"あ".repeat(100_000)});
+        assert_eq!(json_response("POST", "/v1/ai", "", json!({})).0, 401);
+        let (status, answer) = json_response("POST", "/v1/ai", token, chapter);
+        assert_eq!((status, &answer["device"]), (200, &paired["deviceId"]));
+        assert!(answer["bytes"].as_u64().unwrap() > 300_000);
+        service.disable();
+    }
+    #[test]
     fn private_api_pairing_isolation_import_and_versions() {
+        let _turn = turn();
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("source");
         std::fs::create_dir(&source).unwrap();

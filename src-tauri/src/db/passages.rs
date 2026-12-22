@@ -30,9 +30,9 @@ impl Database {
     ) -> rusqlite::Result<Vec<SavedPassage>> {
         let connection = self.connection.lock().expect("database mutex poisoned");
         let mut statement = connection.prepare_cached(
-            "SELECT p.id,p.book_id,COALESCE(o.title,b.discovered_title,b.file_name),p.surface,p.headword,p.reading,p.sentence,p.note,p.location_cfi,
+            "SELECT p.id,p.book_id,COALESCE(o.title,am.title,b.discovered_title,b.file_name),p.surface,p.headword,p.reading,p.sentence,p.note,p.location_cfi,
                     p.source_size,p.source_modified,b.extraction_status <> 'unavailable' FROM saved_passages p
-             JOIN books b ON b.id=p.book_id LEFT JOIN book_overrides o ON o.book_id=b.id
+             JOIN books b ON b.id=p.book_id LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id
              WHERE (?1 IS NULL OR p.book_id=?1) ORDER BY p.id DESC LIMIT 50 OFFSET ?2")?;
         let rows = statement
             .query_map(params![book_id, offset.max(0)], |row| {
@@ -320,6 +320,6 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, 28);
     }
 }

@@ -1,0 +1,98 @@
+/* AI answers in the readers of both apps. */
+.sentence-analysis {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 0.75rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  padding-top: 0.75rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.sentence-analysis h3 {
+  margin-bottom: 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  opacity: 0.65;
+}
+/* The reader's own question, set apart from the plain text of the answer. */
+.sentence-question {
+  justify-self: end;
+  max-width: 85%;
+  border-radius: 1rem 1rem 0.25rem 1rem;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  padding: 0.45rem 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sentence-analysis dl {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 0.35rem 1rem;
+}
+/* Chapter quiz. Large answers, so they are easy to tap. */
+.quiz-question { margin-top: 1rem; line-height: 1.55; overflow-wrap: anywhere; }
+.quiz-question h3 { margin-top: 0.25rem; font-size: 1.05rem; font-weight: 600; }
+.quiz-options { display: grid; gap: 0.5rem; margin-top: 0.75rem; }
+.quiz-option {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  min-height: 48px;
+  align-items: center;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-radius: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  text-align: start;
+}
+.quiz-option:not(:disabled) { cursor: pointer; }
+.quiz-option:not(:disabled):hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+.quiz-option:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.quiz-option:disabled:not(.quiz-right, .quiz-wrong) { opacity: 0.55; }
+.quiz-unknown { border-style: dashed; }
+.quiz-right { border: 2px solid #16a34a; background: color-mix(in srgb, #16a34a 16%, transparent); }
+.quiz-wrong { border: 2px solid #dc2626; background: color-mix(in srgb, #dc2626 12%, transparent); }
+.quiz-right:disabled, .quiz-wrong:disabled { opacity: 1; }
+.quiz-mark { font-size: 0.8rem; font-weight: 600; }
+.quiz-explanation { display: grid; gap: 0.4rem; margin-top: 1rem; }
+.quiz-explanation blockquote { border-inline-start: 3px solid color-mix(in srgb, currentColor 30%, transparent); padding-inline-start: 0.75rem; }
+.quiz-setup { display: grid; justify-items: start; gap: 0.9rem; margin-top: 1rem; }
+.quiz-setup fieldset { display: grid; gap: 0.4rem; width: 100%; }
+.quiz-setup legend { margin-bottom: 0.4rem; font-size: 0.8rem; font-weight: 600; opacity: 0.7; }
+.quiz-scope {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 0.75rem;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 0.75rem;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+}
+.quiz-scope:hover, .quiz-scope:has(:checked) { background: color-mix(in srgb, currentColor 9%, transparent); }
+.quiz-scope:has(:checked) { border-color: currentColor; }
+.quiz-scope input { width: 1.05rem; height: 1.05rem; flex-shrink: 0; accent-color: currentColor; }
+.quiz-scope-detail { display: block; font-size: 0.8rem; opacity: 0.65; }
+.quiz-count { display: flex; align-items: center; gap: 0.75rem; }
+/* Floats above the page, so that the text is not laid out again. */
+.quiz-offer {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 0;
+  bottom: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 0.75rem;
+  width: fit-content;
+  max-width: calc(100% - 1.5rem);
+  margin-inline: auto;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 0.9rem;
+  background: var(--reader-background);
+  color: var(--reader-foreground);
+  padding: 0.6rem 0.9rem;
+  font-size: 0.9rem;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.3);
+}

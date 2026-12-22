@@ -5,6 +5,9 @@ export type ShelfFilter = {
   libraryRootId?: number | null;
   tagId?: number | null;
   collectionId?: number | null;
+  genreId?: number | null;
+  bookFormat?: "manga" | "book" | null;
+  author?: string | null;
   readingStatus?: string | null;
   needsMetadata: boolean;
   hideDuplicateTitles: boolean;

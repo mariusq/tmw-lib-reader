@@ -74,6 +74,51 @@ pub fn dictionary_target_with_span(
     Err("No dictionary token was found at that position.".into())
 }
 
+/// One IPADIC token with the details needed to count a book's vocabulary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub surface: String,
+    pub lemma: String,
+    pub reading: Option<String>,
+    pub part_of_speech: String,
+    pub part_of_speech_detail: String,
+}
+
+/// Tokenizes one paragraph. Callers split long text so that memory stays bounded.
+pub fn tokenize(text: &str) -> Result<Vec<Token>, String> {
+    let analyzer = ANALYZER
+        .get_or_init(|| {
+            load_dictionary("embedded://ipadic")
+                .map(|dictionary| Segmenter::new(Mode::Normal, dictionary, None))
+                .map_err(|error| format!("Could not load bundled IPADIC dictionary: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let mut tokens = analyzer
+        .segment(Cow::Borrowed(text))
+        .map_err(|error| error.to_string())?;
+    Ok(tokens
+        .iter_mut()
+        .map(|token| {
+            let surface = token.surface.to_string();
+            let details = token.details();
+            let detail = |index: usize| {
+                details
+                    .get(index)
+                    .filter(|value| **value != "*")
+                    .map(|value| (*value).to_string())
+            };
+            Token {
+                lemma: detail(6).unwrap_or_else(|| surface.clone()),
+                reading: detail(7),
+                part_of_speech: detail(0).unwrap_or_default(),
+                part_of_speech_detail: detail(1).unwrap_or_default(),
+                surface,
+            }
+        })
+        .collect())
+}
+
 pub fn normalize_romaji(value: &str) -> String {
     value
         .nfkc()

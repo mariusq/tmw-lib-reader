@@ -373,7 +373,7 @@ impl Database {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let connection = self.connection.lock().expect("database mutex poisoned");
-        let mut statement = connection.prepare_cached("SELECT h.id,h.surface,h.headword,h.reading,h.book_id,COALESCE(o.title,b.discovered_title,b.file_name),h.location_cfi,h.sentence,h.looked_up_at,(SELECT COUNT(*) FROM lookup_history c WHERE c.identity=h.identity),COALESCE(b.extraction_status <> 'unavailable',0) FROM lookup_history h LEFT JOIN books b ON b.id=h.book_id LEFT JOIN book_overrides o ON o.book_id=b.id WHERE instr(h.search_text,?1)>0 ORDER BY h.id DESC LIMIT 50 OFFSET ?2")?;
+        let mut statement = connection.prepare_cached("SELECT h.id,h.surface,h.headword,h.reading,h.book_id,COALESCE(o.title,am.title,b.discovered_title,b.file_name),h.location_cfi,h.sentence,h.looked_up_at,(SELECT COUNT(*) FROM lookup_history c WHERE c.identity=h.identity),COALESCE(b.extraction_status <> 'unavailable',0) FROM lookup_history h LEFT JOIN books b ON b.id=h.book_id LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id WHERE instr(h.search_text,?1)>0 ORDER BY h.id DESC LIMIT 50 OFFSET ?2")?;
         let rows = statement
             .query_map(
                 params![normalize_for_search(query), offset.clamp(0, 10000)],

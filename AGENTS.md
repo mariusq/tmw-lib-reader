@@ -9,7 +9,6 @@ Update this file when a contract changes and `FEATURES.md` when behavior
 changes. Do not append dated changelog entries here: put the outcome, approximate
 times and anything still unverified in the commit message or PR description, and
 keep only the latest artifact hashes and open acceptance items under Current status.
-Do not create new phase plans or handoff instruction files.
 
 History: the dated checkpoint log that used to live here (timings, validation
 details, older APK/EXE hashes) is in git history up to commit `a384bbe`. Older
@@ -27,6 +26,17 @@ files mean this guide's Android sections.
   first backs up the catalog and EPUB to app-data `backups/deleted-book-*`, deletes
   only the selected regular EPUB and refuses during scans. This never authorizes
   agents to delete real books for testing.
+  User-authorized exception (2026-12-22): Settings → Duplicates (`extra_copies.rs`) moves extra
+  copies to the Windows Recycle Bin after the user confirms. The user chose the rule: both books have
+  an up-to-date AI report and the same effective title, author, series, volume and manga/book type; no file contents
+  are compared. The reports must also agree on length (within 10%), and not be
+  unsure (manga: highly confident). It backs up the catalog first, checks both files again before each deletion, never takes a
+  copy with reading data, tags or corrections, and always leaves one. Agents never run the deletion
+  on real books.
+  User-authorized exception (2026-12-21): EPUBs and their text may be sent to the
+  user's own Claude or ChatGPT account for AI features, through the tools described
+  under "AI tools (desktop)". Source files stay read-only; send a copy or extracted
+  text. This does not permit any other third-party upload or storage.
 - `testLibrary/` is read-only and Git-ignored. Never commit it. Use generated,
   isolated temporary fixtures rather than real books or live catalogs.
 - Folder and filename conventions are inconsistent, never authoritative metadata.
@@ -40,8 +50,8 @@ files mean this guide's Android sections.
   Cache directories must neither contain nor sit inside any source-library root.
   No databases, thumbnails, logs or other managed files belong in source folders.
 - Cover deletion/regeneration must not lose durable catalog data or source files.
-- Local-first and offline-capable: no accounts, analytics, cloud storage/sync, OCR
-  or book-content full-text search. No flashcards/SRS/mastery scores or mandatory
+- Local-first and offline-capable: no accounts, analytics, cloud storage/sync or
+  book-content full-text search. No flashcards/SRS/mastery scores or mandatory
   goals (the user uses Jiten separately). Network requests and external APIs are
   allowed when relevant to a requested feature; preserve offline reading/lookup.
 - Android transfers use only the authenticated private PC connection and read-only
@@ -54,7 +64,7 @@ files mean this guide's Android sections.
 - Before destructive migration or storage cleanup, explain impact and provide a
   backup path. Prefer additive/versioned changes; never exchange live SQLite files.
   Never edit an already-shipped migration to fix a schema: existing catalogs have
-  already applied it (see migration 023). Add a new migration instead.
+  already applied it (see migrations 023 and 026). Add a new migration instead.
 
 ## Testing budget
 
@@ -85,23 +95,23 @@ restart phase plans or start new features without a request. The user confirmed
 physical-phone functionality through Phase 5.5 on 2026-10-04 (phone model, OS and
 timings unknown).
 
-Latest packages (2026-10-19, reading-position sync correction):
-- Android `com.tmw.companion` 0.7.2 / code 7002, ARM64, min API 24 / target 36,
+Latest packages (2026-12-22, chapter quiz on the phone; both apps must be updated for it):
+- Android `com.tmw.companion` 0.10.0 / code 10000, ARM64, min API 24 / target 36,
   established certificate, 16KB ZIP alignment verified. APK SHA-256
-  `e1f008ca01dc09ad606015ab918f3bbfb1e23c1d060a4b48f042dfbe31056913`.
+  `a69320ab991cdd3bcb0e25c73b0a6d2c9c3befb4c619509a23a602d04b419d70`.
   Not installed on the phone by an agent.
-- Windows custom-protocol release executable SHA-256
-  `22a285077309f8c3e0b6c2a4466ba9b99da7ea0e4323bf571574a7a2ab8880bc`.
-  The generated-cover and desktop-comfort changes merged afterwards are not in it.
+- Windows custom-protocol release executable (2026-12-22) SHA-256
+  `8300da91ffd7502d301fe26f1f42f5b036c2df77e158126441023e496752ced2`.
 
 Acceptance still pending (builds and fixtures do not establish it):
-- Interactive Windows: generated covers, library comfort pass (grid density, hover
+- Interactive Windows: chapter quiz with real books, the reader menus, AI book reports, sentence analysis with questions, and Story so far in the running app, generated covers, library comfort pass (grid density, hover
   Read pill, Ctrl+F), Settings categories, series navigation/layout, reader layout,
   palettes, writing modes, typography, Peek, fullscreen, shortcuts, Jump back,
   illustration zoom, chapter picker, progress percentage, Home and
   activity in the running WebView, position-sync choices, dictionary restart/offline,
   full-library search-rebuild responsiveness.
-- Physical phone: Phase 6 reader revisions and Phase 7 export picker/ZIP opening,
+- Physical phone: chapter quiz and its offer, the reader menu pages with Back, sentence analysis, questions, Story so far and starting a report over Tailscale,
+  a refresh that only fetches changes, AI report sync from the real PC, report page and genre filter; Phase 6 reader revisions and Phase 7 export picker/ZIP opening,
   reader layout/edges/rotation/resume/offline position, palettes, kanji glyphs,
   typography, Peek, Jump back, illustration touch controls,
   chapter navigation, series browsing offline, empty-catalog recovery, Home/tracker
@@ -110,8 +120,7 @@ Acceptance still pending (builds and fixtures do not establish it):
   dictionary with real imported JMdict.
 - Unverified: minimum-API and 16KB-page runtime, TalkBack, large-book and large
   dictionary-import memory, battery, HDD/tailnet throughput, export fault injection,
-  the pre-existing private API/import stress regression (returned 503 before its
-  activity checks), and encrypted signing-key backup.
+  and encrypted signing-key backup.
 
 Request-only work: see "Already tracked" in `FEATURES.md`.
 
@@ -190,6 +199,19 @@ on a blocking background worker (never the window thread — that caused AppHang
 is progress-reporting/cancellable and rolls back atomically. Reuse the cached
 tokenizer; empty values skip analysis and kana uses deterministic reading derivation.
 
+Extracted titles, authors and series are decoded fully (`unescape_fully`), because some
+publishers escaped them twice. Schema 26 repaired older rows, and also replaced early
+change triggers whose `INSERT OR REPLACE` made a second save of the same book fail.
+Triggers must use `ON CONFLICT ... DO UPDATE`, since they can run inside an upsert.
+
+Catalog details have one standard form, defined only in `services/catalog_text.rs`: NFC, single
+normal spaces, half-width letters and digits, Japanese names without a space, volumes as `8`,
+`3.5`, `1-5` or `3 上`, AI titles as `Series 8 Subtitle`. Extraction, AI answers and the bundled
+series proposals (matched on exact title and author) must all use it; user corrections never do.
+Schema 27 converted older rows and marked books with an SVG cover page as pending. Pending
+books are read again by the next scan. When updating thousands of search documents, pass the
+known FTS row, because finding it by book reads the whole index.
+
 Search uses normalized FTS5 trigrams for queries >=3 characters, short-query
 fallback otherwise, over metadata, filenames, folders, tags and proposed series
 names, never contents. Readings/romaji are assistive and cannot overwrite display
@@ -214,6 +236,15 @@ Opt-in Rust benchmarks: `performance_baseline` (single test thread),
 `smart_shelf_large_catalog_benchmark`; append `-- --ignored --nocapture`.
 Preserve rollback, cancellation, index equivalence, unavailable recovery,
 duplicate prevention, backup compatibility and interrupted-cache regressions.
+
+Library cards: the title button (`.card-link`) covers the whole card. Other controls on a card need
+their own higher `z-index`, like the author, whose filter matches the effective author without spaces.
+
+Back and Forward (`src/lib/useViewHistory.ts`): state that decides what the library window
+shows belongs in `View`, or Back cannot restore it. Sorting, continued typing in a search and
+moves inside a report replace the current step. Closing a book, report or series counts as
+Back. The history is in memory only, excludes the reader, and asks before unsaved
+corrections are lost. Kept lists are dropped when the catalog changes.
 
 Series and duplicates: proposals come from bundled review-only JSON
 (`scripts/generate-series-candidates.py`, metadata reports only, never EPUBs) loaded
@@ -249,6 +280,13 @@ same-book chapter, history and passage jumps add entries. Returning is deliberat
 navigation. Reuse local blob or image data URLs for illustration zoom, never
 inject EPUB markup into the app. Preserve Android tap guards and dialog Back.
 Desktop fullscreen restores the prior window state on exit.
+The desktop reader's top bar holds only chapters, ✦ AI, Aa, More and Close (`ReaderMenu.tsx`). Put new
+controls in one of these menus. Menus and the quiz offer float, because a changed bar height would lay
+out the page again.
+The Android reader menu has a short first page; everything larger is a `Panel` behind it with its own
+history entry, so Back returns to the menu before it closes.
+`turnReaderPage` puts the page on its exact scroll position before each turn (`alignPage`). Without it,
+screens with a fractional pixel ratio add up rounding until epub.js skips the last page of a file.
 Desktop progress percentage uses epub.js 150-character CFI locations; hidden until
 indexed and for fixed-layout/image-only books.
 
@@ -315,6 +353,90 @@ Reading activity (both platforms):
   canonical sequence/cursor, durable pending/rejected operations, reset generations
   and per-operation origin/reset identities so old queues cannot resurrect cleared
   activity. Desktop migrations 022/023; storage failures return 503, not 400.
+
+## AI tools (desktop)
+
+`src-tauri/src/services/ai.rs` runs the user's installed `claude` or `codex` CLI.
+Sign-in stays inside those tools: never read, store or forward their credentials,
+and strip API-key variables so a stray key cannot cause paid API billing. Send prompts only on
+an explicit click, off the window thread, with a timeout, prompt over stdin, an
+app-data working directory and shell/web tools disabled. Codex models come from its
+local cache; Claude models come from a prompt-free `initialize` handshake, with family
+aliases as the fallback. Offer only effort levels the tool reports for that model.
+
+Book reports: `services/book_text.rs` reads the EPUB into memory (read-only, nothing
+written or logged), `services/ai_report.rs` holds prompts, JSON schemas and checks,
+`db/ai_reports.rs` the storage and `ai_commands.rs` the commands.
+- Manga and other image books (`is_manga`: no text, or under 2,000 characters with 20 or
+  more images) get Quick reports only, from the first 3 page images. Pages are resized
+  JPEG copies; Claude gets them over stdin, Codex as temporary files in the AI working
+  directory that are removed after the request. `pageImages` marks these reports.
+- Manga or book (`ai_reports.format`, migration 028): a book with text is always `book`; for page
+  images the AI answers, because cookbooks, magazines and manuals look the same to `is_manga`.
+  Earlier image reports became `manga` unless their genre was Nonfiction. Not sent to the phone.
+  The series view cuts the browse query at its first ` ORDER BY `, so predicates must not use one.
+- Counts always come from the app. Every AI answer is checked against the book before it
+  is saved; a failed, incomplete or cancelled answer saves nothing and is not retried.
+- Treat book text as untrusted data: tools stay disabled and answers use a forced schema.
+- Failures are logged as `ai_request_failed` in our own wording only; text printed by
+  the tools is shown to the user but never logged, because it could quote the book.
+- Token use comes from the tool's own output (Claude `modelUsage`, Codex "tokens used"), is held
+  in memory and shown once for its book; it is never saved. Missing usage must not fail a report.
+- `services/ai_progress.rs` shows live progress as counts and our own wording. The streamed
+  answer is never kept, shown or logged, because it can hold spoilers and book text. Claude
+  streams through `--include-partial-messages`; Codex only through `RUST_LOG`, whose trace lines
+  include the prompt and must be dropped. Without live events a report must still work.
+- AI scan (`src-tauri/src/ai_scan.rs`, `AiScan.tsx`): Quick reports for up to 1,000 books that
+  have no report at all, 1–5 at a time. It accepts all suggested details without asking per
+  book, so the overwrite warning before the start must stay. User corrections still win. Damaged
+  files are replaced by the next book; three failed requests in a row end the scan. Its state is
+  in memory only. Undo removes a book's accepted AI details, not the report.
+  Books that may belong together (`may_belong_with`: folder, author, series or title start) must
+  not run at the same time, because each prompt includes the corrected details of the others.
+  A worker waits instead of taking a book beyond the chosen number.
+- One AI job at a time, except within an AI scan and sentence analysis below. Increase `PROMPT_VERSION` when a prompt or format changes.
+- Migration 024: the highest `position` is the shown report, and only its genres filter
+  the library. Reports never change tags, series or user corrections. New genres are
+  matched against existing names and aliases first.
+- Catalog details (migration 025, `db/ai_metadata.rs`): the order is user correction,
+  accepted AI value, EPUB. Every query for effective title, author, series or volume must
+  join `ai_book_metadata` as well as `book_overrides`. A report only suggests; the user's
+  click accepts, or the confirmed start of an AI scan. Suggested titles keep their volume number, because duplicate hiding
+  compares titles. Prompts include related titles and at most two folder names, not paths.
+- A volume that only comes from a name ending like `_v8` is dropped unless the AI is highly confident,
+  the cover was read, or another numbered volume exists; it is usually the version of the file.
+- Report JSON holds words, spellings and definitions but no sentences; those are read from
+  the EPUB. Definitions come with the Full report in the language chosen beforehand (`en`,
+  `ja`, `no`), never in a separate request. `ai_definitions` only holds older ones.
+- A Full report keeps at most `ai_vocabulary_limit` words (default 300, 50–500; read only through
+  `vocabulary_limit`). Writing them takes most of the time,
+  so the prompt states the limit and Codex also gets it in the schema, slightly higher because it
+  damages the entry where it is cut off.
+- Sentence analysis (`services/ai_sentence.rs`, `ai_sentence_commands.rs`, the shared
+  `useSentenceAnalysis.ts` and `passageAt`): sent only on the Analyze click or Ctrl+Enter, never on a
+  lookup. It has its own slot, where a new request cancels the one before. `ai_reader_*` settings
+  are separate from report choices; `Options::load` is the only place for their defaults and limits.
+  This is the one feature that shows the streamed answer, through the `Progress` listener. Answers
+  stay in memory while the book is open and are never saved or logged. The schema is written
+  as text because its field order is the display order. `live_sentence` (ignored) uses plan quota.
+- Questions about an analyzed sentence (`ask_about_sentence`) share its slot, settings and rules.
+- Story so far (`services/ai_recap.rs`, `story_so_far`, the shared `useStorySoFar.ts`): sent only on
+  its button. Text after the start of the current page must never be sent: earlier chapters come from
+  the EPUB by spine position (`BookText::places` counts every `itemref`, like epub.js) and the current
+  one from `textBefore`. An unknown place sends nothing. It has its own slot, is never saved or logged.
+- Chapter quiz (`services/ai_quiz.rs`, `quiz_chapter`; shared `chapterText.ts`, `useChapterQuiz.ts`,
+  `ChapterQuiz.tsx`): sent only on a click. The offer after a chapter (`ai_reader_quiz_offer`) sends
+  nothing itself and always covers that one chapter; only the button's panel offers other ranges.
+  `Chapters` collects the text from the EPUB, because the table of contents decides where a chapter
+  starts, also inside a file. It must never return text after the current page. Do not use epub.js page
+  numbers for this: they are wrong in vertical text, while the start and end CFIs are right. It has its
+  own slot; questions, answers and choices are never saved or logged, and there is no score. The app
+  mixes the answers. The offer is shared in `useQuizOffer.ts`. The phone uses the `quiz` action in
+  `phone_ai.rs`; whether to offer and how many questions are its own device-local settings
+  (`tmw-quiz-offer`, `tmw-quiz-questions`), so that they work while the PC is off.
+- The reader's AI parts are shared in `packages/reader-core` (`readerAi.ts`, `readerAi.css`). Each app
+  only supplies a `ReaderAi`: `desktopAi.ts` calls the commands, `phoneAi.ts` asks the PC.
+- `live_report` (ignored test) sends a real book and uses plan quota; run it deliberately.
 
 ## Android build and update safeguards
 
@@ -398,6 +520,32 @@ Invalidate changed/expired snapshots rather than mix pages; unknown strong versi
 remain null. Check protocol versions before applying pages or removing queue
 acknowledgments; incompatibility retains all local data. Older servers stay usable
 without inferred memberships; older PCs leave activity queued.
+
+Catalog sync sends only changes. The cursor's epoch is the stored one plus `ROW_FORMAT`
+(`db/companion.rs`); increase that when catalog rows are built differently, and never put anything in
+it that changes when the app starts, because every phone then fetches the whole catalog again. A full
+refresh is expected only after a restore, a changed series list or a new `ROW_FORMAT`. Catalog pages
+share one prepared read connection, because preparing the series list for each page was slow. On the
+phone, up to 2,000 changes go into the published generation in one transaction; larger ones build a new
+generation. A conflict between two pages of changes keeps the cursor. Desktop write transactions are
+immediate, so that a scan and the phone wait for each other instead of failing.
+
+The phone's AI uses the authenticated `POST /v1/ai` (`src-tauri/src/phone_ai.rs`): the PC runs its own
+tool with its saved tool, model and effort, and all rules under "AI tools (desktop)" apply. A request
+returns a job at once and the phone reads its text with `read`, so no connection stays open for long.
+Jobs are in memory, belong to the device that started them and are dropped 15 minutes after they end.
+Failures are HTTP 200 with `error` in our own wording. Only this route takes up to 4 MB, and only after
+the token is accepted. A recap needs the same file version on the PC as on the phone. A report runs like
+one started on the PC, continues without the phone and arrives through `/v1/ai-reports`
+(`aiReportSync` fetches only the reports). The phone stores and logs nothing about requests.
+
+AI reports use the separate authenticated, read-only `POST /v1/ai-reports` (`phone_reports` in
+`db/ai_reports.rs`). It lists a version per book for the shown report, and the phone fetches only
+the versions it lacks, so nothing is recorded on the PC and a restore needs no special case. Every
+change to a shown report must change its version; increase the leading `1-` when the sent form
+changes. `forms`, `metadata` and example sentences stay on the PC. `AiReportStorage.kt` runs after
+the catalog is published: an older PC app or a failed fetch must never fail Refresh from PC. The
+phone never changes reports. Its copies can be fetched again, so recovery exports leave them out.
 
 Local user writes and outgoing operations commit together. Server arrival/commit
 order gives progress last-write-wins, including backwards movement, without clocks.

@@ -20,7 +20,7 @@ fn early_schema_22_upgrade_preserves_activity_and_delivers_phone_queue() {
     drop(db);
     let db=Database::open(&dir.path().join("catalog.sqlite3")).unwrap();
     assert_eq!(db.activity_generation().unwrap(),generation);
-    assert_eq!(db.connection.lock().unwrap().pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),23);
+    assert_eq!(db.connection.lock().unwrap().pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),28);
     assert_eq!(db.reading_activity("2026-10-01","2026-10-14","2026-10-14",0).unwrap().days[0].milliseconds,10000);
     let mut cursor=0;
     for first in (0..319).step_by(64) {

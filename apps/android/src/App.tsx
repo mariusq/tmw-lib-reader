@@ -1,5 +1,6 @@
 import ConnectionSettings from "./ConnectionSettings";
 import RecoverySettings from "./RecoverySettings";
+import QuizSettings from "./QuizSettings";
 import SeriesPreferences from "./SeriesPreferences";
 import DictionaryManager from "../../../packages/reader-core/DictionaryManager";
 import Reader from "./Reader";
@@ -166,6 +167,7 @@ export default function App() {
             <ConnectionSettings />
             <RecoverySettings />
             <SeriesPreferences />
+            <QuizSettings />
             {tab === "settings" && <DictionaryManager />}
             <section className="space-y-4 rounded-2xl bg-slate-800 p-5">
               <h2 className="text-xl font-medium">Offline dependency check</h2>

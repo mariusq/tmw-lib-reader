@@ -22,7 +22,7 @@ export function Onboarding({ children }: { children: React.ReactNode }) {
       <h1 className="mt-6 text-3xl font-semibold">Welcome to TMW Library</h1>
       <p className="mt-3 leading-7 text-stone-300">Your EPUB library stays on this computer. TMW Library reads folders you explicitly select to build a private local catalog.</p>
       <div className="mt-6 grid gap-3 sm:grid-cols-2">
-        <div className="rounded-xl bg-stone-800 p-4"><p className="font-medium text-amber-200">Source files stay read-only</p><p className="mt-2 text-sm leading-6 text-stone-400">The app never edits, renames, moves, uploads, or deletes your EPUBs.</p></div>
+        <div className="rounded-xl bg-stone-800 p-4"><p className="font-medium text-amber-200">Source files stay read-only</p><p className="mt-2 text-sm leading-6 text-stone-400">Scanning never edits, renames, moves, or deletes your EPUBs. Book text is sent to Claude or ChatGPT only when you ask for an AI report.</p></div>
         <div className="rounded-xl bg-stone-800 p-4"><p className="font-medium text-amber-200">App data is separate</p><p className="mt-2 text-sm leading-6 text-stone-400">Metadata and edits live in the local SQLite catalog. Covers use a separate, regenerable cache.</p></div>
       </div>
       <p className="mt-5 text-sm text-stone-400">Next, add <span className="text-stone-200">F:\tmw collection</span> or another folder from Library Roots.</p>

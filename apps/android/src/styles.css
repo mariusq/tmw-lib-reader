@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../../../packages/reader-core/readerAi.css";
 @source "../../../packages/reader-core";
 @theme {
   --color-slate-950: #0c0a09;
@@ -146,7 +147,8 @@ p.text-sm {
   color: #a8a29e;
   font-size: 14px;
 }
-.control {
+/* `.reader-control` is the name used by the parts shared with the PC app. */
+.control, .reader-control {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -451,6 +453,11 @@ summary {
   font-size: 22px;
   margin: 0;
 }
+.reader-menu-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.reader-menu-items .control { justify-content: flex-start; text-align: start; }
+/* Above the page bar. */
+.reader-screen .quiz-offer { bottom: 64px; }
+.quiz-offer .reader-control { background: transparent; color: inherit; border-color: currentColor; }
 .reader-menu > * + * {
   margin-top: 16px;
 }
@@ -523,3 +530,31 @@ summary {
 .mobile-home .mobile-clear-activity {color:#fca5a5}
 .home-clear-confirm {border:1px solid #ffffff28;padding:10px;border-radius:8px;margin-top:8px;font-size:.8rem}
 .bottom-nav {grid-template-columns:repeat(5,minmax(0,1fr))}
+/* AI report: covers the app, including the bottom navigation. */
+.ai-report {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #0c0a09;
+  outline: none;
+  overflow-wrap: anywhere;
+  padding: max(16px, env(safe-area-inset-top), var(--native-safe-top, 24px))
+    max(16px, env(safe-area-inset-right), var(--native-safe-right, 0px))
+    max(24px, env(safe-area-inset-bottom), var(--native-safe-bottom, 0px))
+    max(16px, env(safe-area-inset-left), var(--native-safe-left, 0px));
+}
+.ai-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.ai-tabs .control { flex: 1; white-space: nowrap; }
+.ai-tabs .control[aria-selected="true"] { border-color: #fbbf24; color: #fbbf24; }
+.ai-heading { margin-top: 24px; margin-bottom: 8px; font-weight: 650; }
+.ai-list { list-style: none; padding: 0; margin: 8px 0 0; }
+.ai-list li { border-top: 1px solid #292524; padding: 12px 0; }
+.ai-list p { margin: 0; }
+.ai-chip { border: 1px solid #44403c; border-radius: 8px; padding: 6px 10px; font-size: 14px; }
+.ai-facts { display: grid; grid-template-columns: 1fr auto; gap: 8px; font-size: 14px; }
+.ai-facts dt { color: #a8a29e; }
+.ai-facts dd { margin: 0; }
+.ai-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; font-size: 13px; }
+.ai-controls .control { width: 100%; margin-top: 4px; }

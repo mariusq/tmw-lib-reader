@@ -34,6 +34,8 @@ internal class MobileStorage(activity: Activity,
     private val local=ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(32))
     private val network=ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(1))
     private val coverWorker=ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(24))
+    // Requests to the AI wait for its text, so they never share a worker with reading or syncing.
+    private val ai=ThreadPoolExecutor(4,4,30,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(16)).apply {allowCoreThreadTimeOut(true)}
     private val canceled=AtomicBoolean(false)
     private val running=AtomicBoolean(false)
     @Volatile private var socket: HttpsURLConnection?=null
@@ -45,6 +47,7 @@ internal class MobileStorage(activity: Activity,
     private val cacheLock=Any()
     private val userData:UserSyncStorage
     private val readingActivity:ReadingActivityStorage
+    private val aiReports:AiReportStorage
     init {
         db.enableWriteAheadLogging()
         db.execSQL("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
@@ -74,6 +77,10 @@ internal class MobileStorage(activity: Activity,
         db.execSQL("DELETE FROM pending")
         covers.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
         synchronized(cacheLock) { enforce(0) }
+        aiReports=AiReportStorage(db,request={body ->
+            val c=connect("/v1/ai-reports",body,null);socket=c
+            try {if(c.responseCode==404 || c.responseCode==426)null else JSONObject(String(bytes(c,1_500_000),Charsets.UTF_8))} finally {socket=null;c.disconnect()}
+        },transaction=::transaction,checkCancel=::checkCancel,progress={progress(it)})
         userData=UserSyncStorage(db,{setting("namespace")},request={body ->
             val c=connect("/v3/user-sync",body,null)
             try {
@@ -138,6 +145,10 @@ internal class MobileStorage(activity: Activity,
             val req=JSONObject(cp.toString()).apply {remove("started");remove("catalogId");remove("complete");remove("seriesRevision")}
             val response=try {json("/v2/catalog",req)} catch(e:Exception) {
                 if(e.message=="restart_snapshot" && attempts++<3) {
+                    // The PC changed between two pages of changes. The published catalog is still a valid start.
+                    if(cp.optBoolean("delta") && cp.optString("after").isNotEmpty()) {
+                        db.execSQL("DELETE FROM settings WHERE k='checkpoint'");checkpoint=null;continue
+                    }
                     db.execSQL("DELETE FROM settings WHERE k IN ('checkpoint','cursor')");checkpoint=null;continue
                 };throw e
             }
@@ -177,6 +188,11 @@ internal class MobileStorage(activity: Activity,
             }
         }
     }
+    /** The catalog is already saved here, so a problem with the reports must not hide that. */
+    private fun syncReports(ns:String)=try {
+        if(ns.isEmpty())"" else aiReports.sync(ns)?.let {if(it==0L)"" else ", $it AI reports"}?:". Update the PC app to get its AI reports"
+    } catch(e:Exception) {". AI reports are incomplete (${e.message?:"connection ended"}). Refresh again to continue"}
+    private fun cursor(cp:JSONObject)=JSONObject().put("epoch",cp.getString("epoch")).put("revision",cp.getLong("revision")).put("seriesRevision",cp.optString("seriesRevision","")).toString()
     private fun finish(cp:JSONObject) {
         val ns=cp.getString("catalogId")
         val gen=hash(cp.toString().toByteArray())
@@ -186,8 +202,18 @@ internal class MobileStorage(activity: Activity,
             // No metadata changed: retain the existing published generation.
             transaction {
                 set("namespace",ns)
-                set("cursor",JSONObject().put("epoch",cp.getString("epoch")).put("revision",cp.getLong("revision")).put("seriesRevision",cp.optString("seriesRevision","")).toString())
+                set("cursor",cursor(cp))
                 db.execSQL("DELETE FROM settings WHERE k='checkpoint'")
+            }
+            return
+        }
+        if(cp.getBoolean("delta") && staged<=2000L && old.isNotEmpty()) {
+            // A few changes go into the published catalog at once, instead of copying all of it.
+            checkCancel()
+            transaction {
+                db.rawQuery("SELECT json FROM stage",null).use {c ->while(c.moveToNext())apply(ns,old,JSONObject(c.getString(0)))}
+                set("namespace",ns);set("cursor",cursor(cp))
+                db.execSQL("DELETE FROM stage");db.execSQL("DELETE FROM settings WHERE k='checkpoint'")
             }
             return
         }
@@ -212,7 +238,7 @@ internal class MobileStorage(activity: Activity,
         transaction {
             set("generation-$ns",gen)
             set("activity-metadata-$ns","1")
-            set("namespace",ns);set("cursor",JSONObject().put("epoch",cp.getString("epoch")).put("revision",cp.getLong("revision")).put("seriesRevision",cp.optString("seriesRevision","")).toString())
+            set("namespace",ns);set("cursor",cursor(cp))
             db.execSQL("DELETE FROM stage");db.execSQL("DELETE FROM settings WHERE k='checkpoint'")
         }
         // Superseded extracted metadata only; downloaded files/user storage are separate.
@@ -228,6 +254,23 @@ internal class MobileStorage(activity: Activity,
             put("ns",ns);put("gen",gen);put("id",id);put("json",row.toString());put("title",row.optString("title"));put("creator",row.optString("creator"));put("series",row.optString("series"));put("search",row.optString("search"));put("available",if(row.optBoolean("available")&&!row.optBoolean("deleted"))1 else 0);put("deleted",if(row.optBoolean("deleted"))1 else 0);put("modified",row.optLong("modified"));put("dateAdded",row.optLong("dateAdded"))
             SeriesCatalog.putValues(this,row)
         };check(db.insertWithOnConflict("catalog",null,v,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+    }
+    /** Hands one AI request to the paired PC, which runs it. Nothing about it is stored here. */
+    private fun askPc(args:JSONObject):JSONObject {
+        require(valid(args.getString("ns"))==setting("namespace")) {"This book belongs to another PC library"}
+        try {
+            val c=connect("/v1/ai",args.getJSONObject("request"),null)
+            try {
+                val code=c.responseCode
+                require(code!=404 && code!=405 && code!=426) {"Update the PC app to use AI from the phone."}
+                require(code!=401) {"Device unauthorized or revoked. Pair again under Settings."}
+                require(code!=413) {"This chapter is too long to send."}
+                require(code==200) {"The PC could not take the request ($code). Try again."}
+                return JSONObject(String(bytes(c,2_000_000),Charsets.UTF_8)).also {requireProtocol(it,1)}
+            } finally {c.disconnect()}
+        } catch(e:java.io.IOException) {
+            throw java.io.IOException("PC unavailable. Check Tailscale, the PC app and that the PC is awake.")
+        }
     }
     private fun download(ns:String,id:String) {
         require(ns==setting("namespace")) {"Select the current paired catalog"}
@@ -296,6 +339,8 @@ internal class MobileStorage(activity: Activity,
         if(normalized.isNotEmpty()) {where+=" AND (instr(lower(c.search),?)>0 OR instr(lower(c.search),?)>0 OR (c.seriesConfidence BETWEEN 1 AND $confidence AND instr(lower(c.seriesTitle),?)>0))";params.add(normalized);params.add(args.optString("romajiQuery",normalized));params.add(normalized)}
         if(selectedSeries.isNotEmpty()) {where+=" AND c.seriesKey=? AND c.seriesConfidence BETWEEN 1 AND $confidence";params.add(selectedSeries)}
         if(selectedCopy.isNotEmpty()) {require(selectedSeries.isNotEmpty());where+=" AND c.copyKey=?";params.add(selectedCopy)}
+        val genre=args.optString("genre")
+        if(genre.isNotEmpty()) {where+=" AND EXISTS(SELECT 1 FROM ai_report_genres g WHERE g.ns=c.ns AND g.id=c.id AND g.name=?)";params.add(genre)}
         when(args.optString("filter")) {"want"->where+=" AND json_extract(c.json,'$.readingStatus')='want'";"downloaded"->where+=" AND d.id IS NOT NULL";"available"->where+=" AND c.available=1 AND c.deleted=0";"unavailable"->where+=" AND (c.available=0 OR c.deleted=1)";"finished"->where+=" AND json_extract(c.json,'$.readingStatus')='finished'"}
         for(key in listOf("tags","collections")) {val name=args.optString(key);if(name.isNotEmpty()) {where+=" AND EXISTS(SELECT 1 FROM json_each(c.json,'$.$key') m WHERE json_extract(m.value,'$.name')=?)";params.add(name)}}
         val recent=args.optBoolean("recent")
@@ -315,10 +360,11 @@ internal class MobileStorage(activity: Activity,
             if(!c.isNull(3) && File(books,c.getString(4)).isFile) row.put("download",JSONObject().put("version",c.getString(3)).put("file",c.getString(4)).put("bytes",c.getLong(5)))
             if(groupSeries && c.getInt(8)>1)row.put("seriesCard",JSONObject().put("key",c.getString(6)).put("name",c.getString(7)).put("count",c.getInt(8)))
             if(groupCopies && c.getInt(8)>1)row.put("copyGroup",JSONObject().put("key",c.getString(6)).put("count",c.getInt(8)))
+            aiReports.summary(ns,row.getString("id"))?.let {row.put("ai",it)}
             rows.put(row)
         }}
         val namespaces=JSONArray();db.rawQuery("SELECT DISTINCT ns FROM catalog ORDER BY ns",null).use {while(it.moveToNext())namespaces.put(it.getString(0))}
-        return JSONObject().put("items",rows).put("ns",ns).put("namespaces",namespaces).put("seriesReady",setting("cursor")?.let {JSONObject(it).optString("seriesRevision","").isNotEmpty()}?:false).put("next",if(rows.length()==25)offset+25 else JSONObject.NULL)
+        return JSONObject().put("items",rows).put("genres",aiReports.genres(ns)).put("ns",ns).put("namespaces",namespaces).put("seriesReady",setting("cursor")?.let {JSONObject(it).optString("seriesRevision","").isNotEmpty()}?:false).put("next",if(rows.length()==25)offset+25 else JSONObject.NULL)
     }
     private fun usage()=covers.listFiles()?.sumOf {it.length()}?:0L
     private fun budget()=(setting("budget")?:"100000000").toLong()
@@ -417,13 +463,36 @@ internal class MobileStorage(activity: Activity,
             network.execute {try {resolve(userData.prepareOpen(args))} catch(e:Exception) {invoke.reject(e.message?:"PC position unavailable")}}
             return
         }
+        if(action=="ai") {
+            try {ai.execute {try {resolve(askPc(args))} catch(e:Exception) {invoke.reject(e.message?:"The PC did not answer")}}}
+            catch(_:java.util.concurrent.RejectedExecutionException) {invoke.reject("Too many AI requests are waiting")}
+            return
+        }
+        if(action=="aiReportSync") {
+            // Only the reports, right after one was made on the PC for this phone.
+            if(!running.compareAndSet(false,true)) {invoke.reject("A catalog/transfer job is already running");return}
+            canceled.set(false);progress("Getting the AI report")
+            try {network.execute {
+                try {
+                    checkNotNull(aiReports.sync(valid(setting("namespace")?:""))) {"Update the PC app to get its AI reports"}
+                    status=JSONObject().put("busy",false).put("message","AI reports are up to date")
+                    running.set(false);resolve(JSONObject())
+                } catch(e:Exception) {
+                    status=JSONObject().put("busy",false).put("message","AI reports are incomplete. Refresh from PC to continue")
+                    running.set(false);invoke.reject(e.message?:"The report could not be fetched")
+                }
+            }} catch(_:java.util.concurrent.RejectedExecutionException) {
+                status=JSONObject().put("busy",false).put("message","Ready");running.set(false);invoke.reject("Another transfer is waiting")
+            }
+            return
+        }
         if(action=="sync" || action=="download") {
             if(!running.compareAndSet(false,true)) {invoke.reject("A catalog/transfer job is already running");return}
             canceled.set(false);progress("Starting")
             network.execute {try {if(action=="sync")sync() else download(valid(args.getString("ns")),valid(args.getString("id")));status=JSONObject().put("busy",false).put("message",if(action=="sync") {
                 val ns=setting("namespace")?:""
                 val count=db.rawQuery("SELECT count(*) FROM catalog WHERE ns=? AND gen=?",arrayOf(ns,setting("generation-$ns")?:"")).use {it.moveToFirst();it.getLong(0)}
-                "Complete: $count books in local catalog"
+                "Complete: $count books in local catalog"+syncReports(ns)
             } else "Complete")}
                 catch(e:Exception) {status=JSONObject().put("busy",false).put("message",e.message?:"Operation failed")}
                 finally {running.set(false)}}
@@ -436,6 +505,7 @@ internal class MobileStorage(activity: Activity,
                 "activityStart","activityRecord","activitySummary","activitySettings","activityClear"->readingActivity.command(args)
                 "browse"->browse(args)
                 "markOpened"->markOpened(args)
+                "aiReport"->aiReports.report(args)
                 "cover"->cover(args)
                 "remove"->removeCopy(args)
                 "cacheSettings"->cacheSettings(args)

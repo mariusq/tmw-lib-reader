@@ -24,6 +24,8 @@ pub struct SeriesBrowseOptions {
     pub selected_key: Option<String>,
 }
 
+use crate::services::catalog_text::{tidy, tidy_author};
+
 #[derive(Deserialize, Serialize)]
 struct Candidate {
     path: String,
@@ -43,7 +45,11 @@ pub(super) fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     {
         let mut insert = transaction.prepare("INSERT INTO series_candidates VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         for candidate in candidates {
-            insert.execute(params![candidate.path, candidate.title, candidate.author, candidate.group_key, candidate.name, candidate.confidence, candidate.volume_order, crate::services::metadata::normalize_for_search(&candidate.name)])?;
+            // The bundled file was made before titles were decoded and standardized.
+            let [title, author] = [&candidate.title, &candidate.author].map(|value| crate::services::book_text::unescape_fully(value));
+            // Paths stay exact; titles and authors follow the catalog's standard form.
+            let (title, author) = (tidy(&title), tidy_author(&author));
+            insert.execute(params![candidate.path, title, author, candidate.group_key, candidate.name, candidate.confidence, candidate.volume_order, crate::services::metadata::normalize_for_search(&candidate.name)])?;
         }
     }
     transaction.commit()

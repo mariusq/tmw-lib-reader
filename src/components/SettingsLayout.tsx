@@ -3,8 +3,10 @@ import { useRef, useState, type ReactNode } from "react";
 const categories = [
   ["general", "一般", "General", "言語、シリーズ、重複表示", "Language, series and duplicate preferences"],
   ["roots", "ライブラリルート", "Library Roots", "フォルダーとスキャン", "Folders and library scanning"],
+  ["duplicates", "重複", "Duplicates", "同じ本の余分なコピーを探して削除", "Find and delete extra copies of the same book"],
   ["covers", "表紙", "Covers", "表紙の表示とキャッシュ", "Cover visibility and cache storage"],
   ["dictionaries", "辞書", "Dictionaries", "辞書のインポートと検索設定", "Dictionary imports and lookup preferences"],
+  ["ai", "AI", "AI", "Claude と ChatGPT の接続", "Claude and ChatGPT connection"],
   ["connection", "Android 接続", "Android connection", "プライベート接続とペアリング", "Private connection and phone pairing"],
   ["backup", "バックアップと復元", "Backup & restore", "カタログと読書データの保護", "Protect your catalog and reading data"],
   ["maintenance", "メンテナンス", "Maintenance", "検索インデックスの修復", "Repair the search index"],

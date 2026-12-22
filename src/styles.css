@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../packages/reader-core/readerAi.css";
 
 @theme {
   --font-sans:
@@ -379,10 +380,6 @@ button:disabled {
   display: list-item;
   cursor: pointer;
 }
-.reader-font-group {
-  border-inline-start: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-  padding-inline-start: 0.5rem;
-}
 .desktop-reader footer {
   flex-wrap: wrap;
   align-items: center;
@@ -400,6 +397,10 @@ button:disabled {
   border-radius: 0.75rem;
   padding: 0.8rem;
   box-shadow: 0 12px 36px rgb(0 0 0 / 0.45);
+}
+.dictionary-popup-wide {
+  width: min(38rem, calc(100% - 2rem));
+  max-height: min(calc(100% - 2rem), 52rem);
 }
 .dictionary-input {
   min-width: 0;
@@ -543,6 +544,8 @@ button:disabled {
 .library-shell .catalog-item-grid > button > div:first-child { transition: transform 150ms, box-shadow 150ms; }
 .library-shell .catalog-item-grid:hover > button > div:first-child,
 .library-shell .catalog-item-grid:focus-within > button > div:first-child { transform: translateY(-2px); box-shadow: 0 10px 24px #0008, 0 0 0 1px color-mix(in srgb, var(--app-accent) 25%, transparent); }
+/* The title button of a card covers the whole card; anything else clickable sits above it. */
+.card-link::after { content: ""; position: absolute; inset: 0; border-radius: .75rem; }
 .catalog-select { opacity: 0; transition: opacity 120ms; }
 .catalog-item:hover .catalog-select, .catalog-item:focus-within .catalog-select, .has-selection .catalog-select { opacity: 1; }
 .catalog-read-overlay { position: absolute; inset: 0 0 auto 0; aspect-ratio: 2 / 3; z-index: 10; display: flex; align-items: flex-end; padding: .5rem; pointer-events: none; }
@@ -566,8 +569,7 @@ button:disabled {
 .generated-cover-vertical { justify-content: flex-end; }
 .generated-cover-vertical > span { writing-mode: vertical-rl; max-height: 100%; font-size: clamp(.5rem, 15cqw, 2rem); line-height: 1.2; }
 
-.reader-type > summary { cursor: pointer; }
-.reader-type > div, .reader-help {
+.reader-menu > div, .reader-help {
   color: var(--reader-foreground);
   background: var(--reader-background);
   border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
@@ -578,16 +580,47 @@ button:disabled {
 .reader-help { margin: auto; max-width: min(92vw, 32rem); }
 .reader-help dt { font-weight: 600; }
 .desktop-reader dialog::backdrop { background: #0009; }
-.reader-type > div {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(92vw, 28rem);
+.reader-menu { position: relative; }
+.reader-menu > summary { cursor: pointer; list-style: none; }
+.reader-menu > summary::-webkit-details-marker { display: none; }
+.reader-menu[open] > summary { background: color-mix(in srgb, var(--reader-foreground) 14%, var(--reader-background)); }
+.reader-menu > div {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
   z-index: 65;
+  width: min(20rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+  padding: 0.6rem;
+  font-size: 0.9rem;
 }
-.reader-type > div label { flex: 1; }
-.reader-type > div select { width: 100% !important; }
+.reader-menu-item {
+  display: block;
+  width: 100%;
+  border-radius: 0.6rem;
+  padding: 0.55rem 0.65rem;
+  text-align: start;
+}
+.reader-menu-item:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.reader-menu-item:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.reader-menu-item:disabled { opacity: 0.4; }
+.reader-menu-row {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.2rem 0.65rem;
+}
+.reader-menu-row input { width: 1.1rem; height: 1.1rem; accent-color: currentColor; }
+.reader-menu-row select { max-width: 11.5rem; }
+.reader-menu-group { margin-top: 0.4rem; border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent); padding-top: 0.4rem; }
+.reader-menu-type { padding: 0.75rem 0.65rem 0.4rem; }
+.reader-menu-type label { flex: 1 1 7rem; }
+.reader-menu-type select { width: 100% !important; }
+.desktop-reader aside > .reader-control:first-child { margin-bottom: 1rem; }
+.reader-menu-note { padding: 0.35rem 0.65rem; font-size: 0.78rem; opacity: 0.65; }
 .reader-full > header, .reader-full > footer {
   position: absolute;
   inset-inline: 0;

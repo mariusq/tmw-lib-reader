@@ -127,10 +127,8 @@ export default function SavedPassages({
     };
   }, [ns, id, version, revision, refresh, offset]);
   return (
-    <details>
-      <summary className="control" onClick={() => setRefresh((v) => v + 1)}>
-        Saved passages and notes
-      </summary>
+    <section>
+      <h2 className="text-lg font-semibold">Saved passages and notes</h2>
       {error && <p role="alert">{error}</p>}
       {!records.length && <p>No saved passages. Save a bookmark or a lookup excerpt.</p>}
       {records.map((record) => (
@@ -158,6 +156,6 @@ export default function SavedPassages({
           Next notes
         </button>
       </div>
-    </details>
+    </section>
   );
 }

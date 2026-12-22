@@ -11,6 +11,7 @@ use quick_xml::{events::Event, Reader};
 
 use zip::ZipArchive;
 
+use super::catalog_text::{tidy, tidy_author, tidy_volume};
 use crate::models::book::ExtractedBookMetadata;
 use crate::services::performance::{self, Stage};
 
@@ -60,8 +61,8 @@ fn extract_epub_inner(
         .map_err(|error| format!("Could not read OPF package document: {error}"))?;
     let elements = parse_xml(&opf)?;
     let mut metadata = ExtractedBookMetadata {
-        title: first_text(&elements, "title").or_else(|| fallback_title(path)),
-        creator: first_text(&elements, "creator"),
+        title: first_text(&elements, "title").map(decode).or_else(|| fallback_title(path)),
+        creator: first_text(&elements, "creator").map(decode).map(|name| tidy_author(&name)),
         language: first_text(&elements, "language"),
         identifier: first_text(&elements, "identifier"),
         ..Default::default()
@@ -77,12 +78,12 @@ fn extract_epub_inner(
         if matches!(property, Some("belongs-to-collection"))
             || matches!(name, Some("calibre:series"))
         {
-            metadata.series = nonempty(value.clone());
+            metadata.series = nonempty(decode(value.clone()));
         }
         if matches!(property, Some("group-position"))
             || matches!(name, Some("calibre:series_index"))
         {
-            metadata.series_index = nonempty(value);
+            metadata.series_index = nonempty(tidy_volume(&value));
         }
     }
     if let Some((href, media_type)) = cover_item(&elements) {
@@ -214,12 +215,16 @@ fn first_text(elements: &[XmlElement], name: &str) -> Option<String> {
         .find(|element| element.name == name)
         .and_then(|element| nonempty(element.text.clone()))
 }
+/// Titles are escaped in the package file, and some publishers escaped them twice.
+fn decode(value: String) -> String {
+    tidy(&super::book_text::unescape_fully(&value))
+}
 fn nonempty(value: String) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.trim().to_owned())
 }
 fn fallback_title(path: &Path) -> Option<String> {
     path.file_stem()
-        .map(|name| name.to_string_lossy().into_owned())
+        .map(|name| tidy(&name.to_string_lossy()))
 }
 
 fn cover_item(elements: &[XmlElement]) -> Option<(String, Option<String>)> {
@@ -232,6 +237,15 @@ fn cover_item(elements: &[XmlElement]) -> Option<(String, Option<String>)> {
                     .is_some_and(|n| n.eq_ignore_ascii_case("cover"))
         })
         .and_then(|e| e.attributes.get("content"));
+    // Some publishers list an SVG page as the cover next to the picture it shows. Only
+    // the picture can be read.
+    let elements = &elements
+        .iter()
+        .filter(|element| {
+            element.name != "item"
+                || element.attributes.get("media-type").is_none_or(|kind| kind != "image/svg+xml")
+        })
+        .collect::<Vec<_>>();
     elements
         .iter()
         .find(|element| {
@@ -502,7 +516,7 @@ mod tests {
         let before = fs::read(&epub_path).unwrap();
         let cache = directory.path().join("cover-cache");
         let metadata = extract_epub(&epub_path, 42, &cache);
-        assert_eq!(metadata.title.as_deref(), Some("日本語 １巻"));
+        assert_eq!(metadata.title.as_deref(), Some("日本語 1巻"));
         assert_eq!(metadata.creator.as_deref(), Some("著者"));
         assert_eq!(metadata.series.as_deref(), Some("シリーズ"));
         let thumbnail = cache.join("book-42.jpg");
@@ -547,6 +561,12 @@ mod tests {
             .cover_path
             .as_deref()
             .is_some_and(|path| path.ends_with("book-7.jpg")));
+    }
+
+    #[test]
+    fn prefers_the_picture_when_an_svg_page_is_also_marked_as_cover() {
+        let elements = parse_xml(r#"<package><meta name="cover" content="svg"/><item id="svg" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/><item id="pic" href="image/cover.jpg" media-type="image/jpeg" properties="cover-image"/></package>"#).unwrap();
+        assert_eq!(cover_item(&elements).unwrap().0, "image/cover.jpg");
     }
 
     #[test]

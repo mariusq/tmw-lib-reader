@@ -175,7 +175,7 @@ impl Database {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let mut stmt = connection.prepare("SELECT b.id,COALESCE(NULLIF(o.title,''),NULLIF(b.discovered_title,''),b.file_name),SUM(a.milliseconds),SUM(a.characters),(SELECT COUNT(*) FROM activity_events e WHERE json_extract(e.json,'$.bookId')=c.public_id AND json_extract(e.json,'$.day')=?1 AND json_extract(e.json,'$.kind')='lookup') FROM reading_activity a JOIN books b ON b.id=a.book_id LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN companion_books c ON c.book_id=b.id WHERE a.day=?1 GROUP BY b.id ORDER BY SUM(a.milliseconds) DESC,b.id LIMIT 200")?;
+        let mut stmt = connection.prepare("SELECT b.id,COALESCE(NULLIF(o.title,''),am.title,NULLIF(b.discovered_title,''),b.file_name),SUM(a.milliseconds),SUM(a.characters),(SELECT COUNT(*) FROM activity_events e WHERE json_extract(e.json,'$.bookId')=c.public_id AND json_extract(e.json,'$.day')=?1 AND json_extract(e.json,'$.kind')='lookup') FROM reading_activity a JOIN books b ON b.id=a.book_id LEFT JOIN book_overrides o ON o.book_id=b.id LEFT JOIN ai_book_metadata am ON am.book_id=b.id LEFT JOIN companion_books c ON c.book_id=b.id WHERE a.day=?1 GROUP BY b.id ORDER BY SUM(a.milliseconds) DESC,b.id LIMIT 200")?;
         let books = stmt
             .query_map([selected_day], |r| {
                 Ok(ActivityBook {

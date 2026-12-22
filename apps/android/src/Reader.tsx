@@ -5,12 +5,22 @@ import { READER_WRITING_KEY, readerWriting } from "../../../packages/reader-core
 import { READER_THEME_KEY, readerThemes, readerTheme, applyReaderColors } from "../../../packages/reader-core/readerTheme";
 import { caretAt } from "../../../packages/reader-core/caret";
 import { edgePageTurn, isLookupTap } from "./tap";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from "react";
 import { type Rendition } from "epubjs";
 import { createReaderBook } from "./workerArchive";
 import { invoke } from "@tauri-apps/api/core";
 import { dictionaryTextAt } from "../../../packages/reader-core/dictionaryText";
-import { sentenceAt } from "../../../packages/reader-core/passageContext";
+import { passageAt, sentenceAt } from "../../../packages/reader-core/passageContext";
+import { SentenceAnalysis } from "../../../packages/reader-core/SentenceAnalysis";
+import { useSentenceAnalysis } from "../../../packages/reader-core/useSentenceAnalysis";
+import { StorySoFar } from "../../../packages/reader-core/StorySoFar";
+import { pageStart, useStorySoFar } from "../../../packages/reader-core/useStorySoFar";
+import { ChapterQuiz, QuizOffer } from "../../../packages/reader-core/ChapterQuiz";
+import { Chapters, type ChapterBook, type QuizScopes } from "../../../packages/reader-core/chapterText";
+import { useChapterQuiz } from "../../../packages/reader-core/useChapterQuiz";
+import { useQuizOffer } from "../../../packages/reader-core/useQuizOffer";
+import { phoneAi } from "./phoneAi";
+import { quizOffered, quizQuestions } from "./quizPreferences";
 import { readerRenditionOptions } from "../../../packages/reader-core/readerConfig";
 import { turnReaderPage, type PageLocation } from "../../../packages/reader-core/readerNavigation";
 import { localBook, type LocalBook } from "./localBook";
@@ -25,6 +35,9 @@ import type { LookupResponse } from "../../../packages/reader-core/dictionaryLoo
 import ChapterPicker, { type Chapter } from "../../../packages/reader-core/ChapterPicker";
 import { trackAndroidReading, prepareActivityLookup } from "./readingActivity";
 
+/** The pages of the reader menu behind its first one. */
+type Panel = "recap" | "quiz" | "look" | "passages" | "history" | "dictionary";
+type ReadPassage = (back: number, before: number, after: number) => ReturnType<typeof passageAt>;
 type ProgressSession = {
   book: LocalBook;
   dirty: boolean;
@@ -89,16 +102,50 @@ export default function Reader({
   const backdropPress = useRef(false);
   const menu = useRef<HTMLDialogElement>(null);
   const swipe = useRef<{ x: number; y: number; id: number } | undefined>(undefined);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  useEffect(() => { if (menu.current) menu.current.scrollTop = 0; }, [panel]);
   function openMenu() {
     if (menu.current?.open) return;
     checkpoint.current();
-    history.pushState({ ...history.state, tmwReaderMenu: true }, "");
+    setPanel(null);
+    history.pushState({ ...history.state, tmwReaderMenu: true, tmwReaderPanel: false }, "");
     menu.current?.showModal();
+  }
+  /** Each page has its own history entry, so that Back returns to the menu first. */
+  function openPanel(next: Panel) {
+    history.pushState({ ...history.state, tmwReaderPanel: true }, "");
+    setPanel(next);
   }
   const [stored, setBook] = useState<LocalBook>();
   const book = selected ?? stored;
+  // The PC does the work, so only books from its library have AI.
+  const ai = useMemo(() => phoneAi(book?.catalog), [book]);
+  const sentenceAnalysis = useSentenceAnalysis(ai);
+  const storySoFar = useStorySoFar(ai);
+  const quiz = useChapterQuiz(ai);
+  const [quizScopes, setQuizScopes] = useState<QuizScopes | null>();
+  const quizOffer = useQuizOffer(quizOffered);
+  const readChapters = (rendition: Rendition) =>
+    !fixed && chaptersReady && rendition.book ? new Chapters(rendition.book as unknown as ChapterBook, chapters) : null;
+  function openQuiz() {
+    const rendition = view.current;
+    setQuizScopes(undefined);
+    void Promise.resolve(rendition && readChapters(rendition)?.read(rendition)).catch(() => null).then(scopes => setQuizScopes(scopes ?? null));
+    quizOffer.dismiss();
+    openPanel("quiz");
+  }
+  const [tapped, setTapped] = useState<{ surface: string; cfi: string; passage: ReadPassage; back: number }>();
+  // The same word on the same spot keeps its answer while the book is open.
+  const analysisKey = useMemo(() => {
+    const place = tapped?.passage(tapped.back, 0, 0);
+    return place && tapped ? `${tapped.cfi.split("!")[0]}|${place.position}|${place.sentence}` : "";
+  }, [tapped]);
+  const analysis = analysisKey ? sentenceAnalysis.entries[analysisKey] : undefined;
+  function analyzeSentence() {
+    if (!tapped || !analysisKey || (analysis && !analysis.error)) return;
+    void sentenceAnalysis.start(analysisKey, tapped.surface, (before, after) => tapped.passage(tapped.back, before, after));
+  }
   const [error, setError] = useState("");
-  const [dictionaryOpen, setDictionaryOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [manualResult, setManualResult] = useState<Result>();
   const [manualError, setManualError] = useState("");
@@ -145,6 +192,10 @@ export default function Reader({
   }, [syncNotice]);
   useEffect(() => {
     const back = () => {
+      if (menu.current?.open && history.state?.tmwReaderMenu && !history.state.tmwReaderPanel) {
+        setPanel(null);
+        return;
+      }
       setImage(undefined);
       dialog.current?.close();
       menu.current?.close();
@@ -492,6 +543,7 @@ export default function Reader({
               /* A text excerpt can be retained without a jump anchor. */
             }
             setLookupCfi(cfi);
+            setTapped(undefined);
             setPassageNote("");
             setSaveMessage("");
             setResult(undefined);
@@ -505,6 +557,10 @@ export default function Reader({
                 const r = readerLookupResult(response);
                 if (generation.current === current && !disposed) {
                   setResult(r);
+                  setTapped({
+                    surface: r.target.surface, cfi, back: Math.max(0, offset - (r.matchedSpan?.start ?? offset)),
+                    passage: (back, before, after) => passageAt(doc.body ?? doc.documentElement, node, caret.offset, back, before, after),
+                  });
                   if (r.entries.length > 0) void creditLookup().catch(e => { if (!disposed) setSaveMessage(`Activity save failed: ${String(e)}`); });
                   // Display definitions first; persistence runs on the native local executor.
                   if (r.entries.length > 0) void recordLookup(book!, r, context, cfi).catch((e) => {
@@ -623,6 +679,8 @@ export default function Reader({
     const current = ++generation.current;
     const credit = direction === "next" ? activity.current?.prepare() : undefined;
     dialog.current?.close();
+    const turned = direction === "next"
+      ? quizOffer.turning(book?.catalog ? readChapters(rendition) : null, rendition, () => view.current === rendition) : undefined;
     try {
       await navigate(rendition, () => turnReaderPage(rendition, direction, {
         // epub.js's public declaration describes one endpoint, while the runtime returns start/end.
@@ -632,7 +690,7 @@ export default function Reader({
           if (next?.href && view.current === rendition) await rendition.display(next.href);
         },
       }));
-      if (generation.current === current && view.current === rendition && !repaginating.current) credit?.();
+      if (generation.current === current && view.current === rendition && !repaginating.current) { credit?.(); turned?.(); }
     } catch (e) {
       setError(String(e));
     }
@@ -700,7 +758,8 @@ export default function Reader({
     }
   }
   return (
-    <section className="reader-screen" style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground }}>
+    <section className="reader-screen" style={{ background: readerThemes[theme].background, color: readerThemes[theme].foreground,
+      "--reader-background": readerThemes[theme].background, "--reader-foreground": readerThemes[theme].foreground } as CSSProperties}>
       <div style={{ height: "calc(100% - 52px)" }}>
         <div ref={host} className="reader-host" aria-label="Book pages" />
       </div>
@@ -714,6 +773,12 @@ export default function Reader({
           </div>
         </> : syncNotice}
       </div>}
+      {quizOffer.offer && !positionConflict && <QuizOffer chapter={quizOffer.offer} onDismiss={quizOffer.dismiss} onAccept={() => {
+        const chapter = quizOffer.offer!;
+        openMenu();
+        openQuiz();
+        void quiz.start(chapter, quizQuestions());
+      }} />}
       {image && <Illustration src={image} dismiss={() => {
         setImage(undefined);
         if (history.state?.tmwIllustration) history.back();
@@ -761,54 +826,58 @@ export default function Reader({
       <dialog
         ref={menu}
         className="reader-menu lookup"
-        aria-labelledby="reader-menu-title"
+        aria-labelledby={panel ? undefined : "reader-menu-title"}
+        aria-label={panel ? "Reader menu" : undefined}
         onCancel={(e) => {
           e.preventDefault();
           history.back();
         }}
         onClose={() => {
-          if (history.state?.tmwReaderMenu) history.back();
+          if (history.state?.tmwReaderPanel) history.go(-2);
+          else if (history.state?.tmwReaderMenu) history.back();
         }}
       >
         <div className="reader-menu-heading">
-          <h2 id="reader-menu-title">Reading controls</h2>
+          {panel ? <button className="control" onClick={() => history.back()}>← Menu</button> : <h2 id="reader-menu-title">Reading controls</h2>}
           <button className="control" onClick={() => menu.current?.close()}>
             Close menu
           </button>
         </div>
-        <button
-          className="control primary"
-          onClick={() => {
-            checkpoint.current();
-            onExit?.();
-          }}
-        >
-          Exit reader
-        </button>
-        <div className="reader-toolbar">
-          <button className="control" aria-expanded={dictionaryOpen} onClick={() => setDictionaryOpen(!dictionaryOpen)}>Dictionary</button>
-          {dictionaryOpen && <section aria-label="Reader dictionary">
-            <p>Tap a word in the book for definitions. Search here to check your offline dictionaries.</p>
-            <form onSubmit={(event) => { event.preventDefault(); void searchDictionary(); }}>
-              <label>Japanese word<input aria-label="Japanese word" value={query} onChange={(event) => { manualGeneration.current++; setManualBusy(false); setManualResult(undefined); setQuery(event.target.value); }} /></label>
-              <button className="control" disabled={manualBusy || !query.trim()}>{manualBusy ? "Looking up…" : "Look up"}</button>
-            </form>
-            {manualError && <p role="alert">{manualError}</p>}
-            {manualResult?.entries.length === 0 && <p>No local definition found.</p>}
-            {manualResult?.groups ? manualResult.groups.map((group, i) => <article key={i}><h3>{group.term} {group.reading}</h3>{group.matches.map(({ entry }, index) => <section key={index}><h4>{entry.provenance.title}</h4><DictionaryGlossary entry={entry} /></section>)}</article>) : manualResult?.entries.map((entry, i) => <article key={i}><h3>{entry.term} {entry.reading}</h3><p>{entry.definitions.join("; ")}</p></article>)}
-            <DictionaryManager />
-          </section>}
+        {error && (
+          <p role="alert" className="text-red-300">
+            {error}
+          </p>
+        )}
+        {!panel && <>
+          <button
+            className="control primary"
+            onClick={() => {
+              checkpoint.current();
+              onExit?.();
+            }}
+          >
+            Exit reader
+          </button>
           <ChapterPicker chapters={chapters} ready={chaptersReady} pending={chapterPending} onJump={jump} />
-          {!!jumps.length && <button className="control" disabled={chapterPending}
-            onClick={() => jump(jumps[jumps.length - 1], true)}>Jump back</button>}
-          {!fixed && <TypographyControls value={typography} change={value => { checkpoint.current(); setTypography(value); }} />}
-          <label><input type="checkbox" checked={hideFurigana} onChange={(event) => { checkpoint.current(); localStorage.setItem(READER_FURIGANA_KEY, String(event.target.checked)); setHideFurigana(event.target.checked); }} /> Hide furigana</label>
-          <label>Writing direction <select aria-label="Writing direction" value={writing} onChange={(event) => { checkpoint.current(); localStorage.setItem(READER_WRITING_KEY, event.target.value); setWriting(readerWriting(event.target.value)); }}><option value="horizontal-tb">Horizontal left to right</option><option value="vertical-rl">Vertical right to left</option></select></label>
-          <label>Reading theme
-            <select aria-label="Reading theme" value={theme} onChange={(event) => setTheme(readerTheme(event.target.value, "paper"))}>
-              {Object.entries(readerThemes).map(([value, palette]) => <option key={value} value={value}>{palette.label}</option>)}
-            </select>
-          </label>
+          <div className="reader-menu-items">
+            {!!jumps.length && <button className="control" disabled={chapterPending}
+              onClick={() => jump(jumps[jumps.length - 1], true)}>↩ Jump back</button>}
+            {book?.catalog && !fixed && <>
+              <button className="control" onClick={() => openPanel("recap")}>✦ Story so far</button>
+              <button className="control" onClick={openQuiz}>✦ Chapter quiz</button>
+            </>}
+            <button className="control" onClick={() => openPanel("look")}>Aa Text and theme</button>
+            {book?.catalog && <>
+              <button className="control" disabled={saving} onClick={() => void savePassage(true)}>Bookmark this page</button>
+              <button className="control" onClick={() => openPanel("passages")}>Saved passages</button>
+            </>}
+            <button className="control" onClick={() => openPanel("history")}>Lookup history</button>
+            <button className="control" onClick={() => openPanel("dictionary")}>Dictionary</button>
+          </div>
+          <p aria-live="polite">{saveMessage}</p>
+          <p aria-live="polite" className="text-sm">
+            {status}
+          </p>
           <label className="reader-import block">
             Open EPUB
             <input
@@ -822,6 +891,17 @@ export default function Reader({
               className="block w-full py-3"
             />
           </label>
+          {book && !book.catalog && (
+            <p className="text-sm">
+              This manually opened copy keeps its position locally. Open a catalog download to sync
+              progress and notes.
+            </p>
+          )}
+        </>}
+        {panel === "recap" && <StorySoFar state={storySoFar.state} onStart={() => void storySoFar.start(pageStart(view.current), null)} onCancel={storySoFar.cancel} />}
+        {panel === "quiz" && <ChapterQuiz quiz={quiz} scopes={quizScopes} questions={quizQuestions()} />}
+        {panel === "look" && <section aria-label="Text and theme" className="reader-toolbar">
+          <h2 className="basis-full text-lg font-semibold">Text and theme</h2>
           <div className="reader-font-controls" role="group" aria-label="Text size">
             <button
               className="control"
@@ -841,47 +921,45 @@ export default function Reader({
               A+
             </button>
           </div>
-        </div>
-        <p aria-live="polite" className="text-sm">
-          {status}
-        </p>
-        {error && (
-          <p role="alert" className="text-red-300">
-            {error}
-          </p>
+          {!fixed && <TypographyControls value={typography} change={value => { checkpoint.current(); setTypography(value); }} />}
+          <label><input type="checkbox" checked={hideFurigana} onChange={(event) => { checkpoint.current(); localStorage.setItem(READER_FURIGANA_KEY, String(event.target.checked)); setHideFurigana(event.target.checked); }} /> Hide furigana</label>
+          <label>Writing direction <select aria-label="Writing direction" value={writing} onChange={(event) => { checkpoint.current(); localStorage.setItem(READER_WRITING_KEY, event.target.value); setWriting(readerWriting(event.target.value)); }}><option value="horizontal-tb">Horizontal left to right</option><option value="vertical-rl">Vertical right to left</option></select></label>
+          <label>Reading theme
+            <select aria-label="Reading theme" value={theme} onChange={(event) => setTheme(readerTheme(event.target.value, "paper"))}>
+              {Object.entries(readerThemes).map(([value, palette]) => <option key={value} value={value}>{palette.label}</option>)}
+            </select>
+          </label>
+        </section>}
+        {panel === "passages" && book?.catalog && (
+          <SavedPassages
+            key={`${book.catalog.ns}:${book.catalog.id}:${book.catalog.version}`}
+            book={book.catalog}
+            revision={savedRevision}
+            onJump={(cfi) => {
+              jump(cfi);
+            }}
+          />
         )}
-        {book?.catalog && (
-          <>
-            <button className="control" disabled={saving} onClick={() => void savePassage(true)}>
-              Bookmark this page
-            </button>
-            <p aria-live="polite">{saveMessage}</p>
-            <SavedPassages
-              key={`${book.catalog.ns}:${book.catalog.id}:${book.catalog.version}`}
-              book={book.catalog}
-              revision={savedRevision}
-              onJump={(cfi) => {
-                jump(cfi);
-              }}
-            />
-          </>
-        )}
-        {book && !book.catalog && (
-          <p className="text-sm">
-            This manually opened copy keeps its position locally. Open a catalog download to sync
-            progress and notes.
-          </p>
-        )}
-        <p aria-live="polite">{!book?.catalog && saveMessage}</p>
-        <details>
-          <summary className="control">Lookup history</summary>
+        {panel === "history" && (
           <LookupHistory
             book={book}
             onJump={(cfi) => {
               jump(cfi);
             }}
           />
-        </details>
+        )}
+        {panel === "dictionary" && <section aria-label="Reader dictionary">
+          <h2 className="text-lg font-semibold">Dictionary</h2>
+          <p>Tap a word in the book for definitions. Search here to check your offline dictionaries.</p>
+          <form onSubmit={(event) => { event.preventDefault(); void searchDictionary(); }}>
+            <label>Japanese word<input aria-label="Japanese word" value={query} onChange={(event) => { manualGeneration.current++; setManualBusy(false); setManualResult(undefined); setQuery(event.target.value); }} /></label>
+            <button className="control" disabled={manualBusy || !query.trim()}>{manualBusy ? "Looking up…" : "Look up"}</button>
+          </form>
+          {manualError && <p role="alert">{manualError}</p>}
+          {manualResult?.entries.length === 0 && <p>No local definition found.</p>}
+          {manualResult?.groups ? manualResult.groups.map((group, i) => <article key={i}><h3>{group.term} {group.reading}</h3>{group.matches.map(({ entry }, index) => <section key={index}><h4>{entry.provenance.title}</h4><DictionaryGlossary entry={entry} /></section>)}</article>) : manualResult?.entries.map((entry, i) => <article key={i}><h3>{entry.term} {entry.reading}</h3><p>{entry.definitions.join("; ")}</p></article>)}
+          <DictionaryManager />
+        </section>}
       </dialog>
       <dialog
         onPointerDown={event => {
@@ -922,6 +1000,8 @@ export default function Reader({
           {sentence}
         </p>
         {error && <p role="alert">{error}</p>}
+        {book?.catalog && analysisKey && !analysis && <button className="control" onClick={analyzeSentence}>✦ Analyze with AI</button>}
+        {analysis && <SentenceAnalysis key={analysisKey} analysis={analysis} onAsk={question => void sentenceAnalysis.ask(analysisKey, analysis, question)} onCancel={sentenceAnalysis.cancel} onRetry={analyzeSentence} />}
         {result && (
           <>
             {book?.catalog && (

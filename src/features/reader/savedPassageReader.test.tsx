@@ -1,5 +1,5 @@
 import { localDay } from "../../../packages/reader-core/readingActivity";
-import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, act, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { EpubReader } from "./EpubReader";
@@ -9,24 +9,31 @@ const mock = vi.hoisted(() => ({
   display: vi.fn(async () => {}),
   next: vi.fn(async () => {}),
   prev: vi.fn(async () => {}),
+  location: {} as object,
+  getRange: vi.fn(),
+  sections: [] as Array<{ index: number; href: string; url: string; linear: boolean; html: string }>,
+  toc: [{ label: "Chapter two", href: "two.xhtml" }],
   contents: [] as Array<{ document: Document; cfiFromRange: (range: Range) => string }>,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   convertFileSrc: (path: string) => path,
+  Channel: class { onmessage = () => {}; },
 }));
 vi.mock("epubjs", () => ({
   default: () => ({
     opened: Promise.resolve(),
-    loaded: { navigation: Promise.resolve({ toc: [{ label: "Chapter two", href: "two.xhtml" }] }) },
+    loaded: { navigation: Promise.resolve({ toc: mock.toc }) },
     packaging: { metadata: {} },
-    spine: { hooks: { content: { register: vi.fn() } }, spineItems: [{ index: 0, linear: "yes" }], get: () => null },
+    spine: { hooks: { content: { register: vi.fn() } }, spineItems: [{ index: 0, linear: "yes" }], get: (at: number | string) => mock.sections.find(section => section.index === at || section.href === at) ?? null },
+    load: async (url: string) => new DOMParser().parseFromString(mock.sections.find(section => section.url === url)!.html, "text/html"),
     destroy: vi.fn(),
     renderTo: () => ({
       display: mock.display,
       next: mock.next,
       prev: mock.prev,
-      currentLocation: () => ({}),
+      currentLocation: () => mock.location,
+      getRange: mock.getRange,
       on: (name: string, fn: (...args: unknown[]) => void) => {
         const previous = mock.listeners.get(name);
         mock.listeners.set(name, (...args) => { previous?.(...args); fn(...args); });
@@ -44,6 +51,10 @@ beforeEach(() => {
   mock.prev.mockReset();
   localStorage.clear();
   mock.contents = [];
+  mock.sections = [];
+  mock.toc = [{ label: "Chapter two", href: "two.xhtml" }];
+  mock.location = {};
+  mock.getRange.mockReset();
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "get_reader_book") return { id: 1, filePath: "read-only.epub", title: "物語" };
@@ -304,4 +315,208 @@ it("returns after a chapter jump and exits fullscreen before closing", async () 
   fireEvent.keyDown(window, { key: "d" });
   fireEvent.keyDown(screen.getByLabelText("Offline dictionary").querySelector("input")!, { key: "PageDown" });
   expect(mock.next).not.toHaveBeenCalled();
+});
+
+it("streams an analysis of the clicked sentence, keeps it for the same word and can retry", async () => {
+  const source = document.implementation.createHTMLDocument();
+  source.body.innerHTML = "<p>朝だ。</p><p>本を読んだ。寝た。</p>";
+  const range = source.createRange();
+  range.setStart(source.querySelectorAll("p")[1].firstChild!, 3);
+  Object.defineProperty(source, "caretRangeFromPoint", { value: () => range });
+  mock.contents = [{ document: source, cfiFromRange: () => "epubcfi(/6/2!/4/2/1:3)" }];
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let finish: (value: unknown) => void = () => {};
+  let fail: (reason: unknown) => void = () => {};
+  let channel: { onmessage: (piece: string | null) => void };
+  vi.mocked(invoke).mockImplementation(async (command, args, options) => {
+    if (command !== "analyze_sentence") return original(command, args, options);
+    channel = (args as unknown as { onText: typeof channel }).onText;
+    return new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+  });
+  render(<EpubReader bookId={1} onClose={vi.fn()} />);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("record_reader_open", { bookId: 1 }));
+  const click = () => act(async () => {
+    mock.listeners.get("rendered")?.();
+    source.querySelectorAll("p")[1].dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true }));
+  });
+  const requests = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "analyze_sentence");
+  await click();
+  await screen.findByRole("button", { name: /Analyze with AI/ });
+  expect(requests()).toHaveLength(0);
+  fireEvent.keyDown(screen.getByDisplayValue("読んだ"), { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0][1]).toMatchObject({
+    bookId: 1, word: "読んだ",
+    passage: { before: ["朝だ。"], sentence: "本を読んだ。", after: ["寝た。"], offset: 2, furigana: [] },
+  });
+  await act(async () => { fail("usage limit reached"); });
+  expect(screen.getByRole("alert")).toHaveTextContent("usage limit reached");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(requests()).toHaveLength(2));
+  act(() => { channel.onmessage('{"translation":"(I) read a bo'); });
+  expect(screen.getByText("(I) read a bo")).toBeVisible();
+  act(() => { channel.onmessage(null); channel.onmessage('{"translation":"I read'); });
+  expect(screen.getByText("I read")).toBeVisible();
+  await act(async () => finish({
+    analysis: { translation: "I read a book.", explanation: "A plain past sentence.", word: { form: "読む", reading: "よむ", type: "verb", meaning: "to read a book here" } },
+    model: "claude-x", tokens: { total: 1200 },
+  }));
+  expect(screen.getByText("to read a book here")).toBeVisible();
+  act(() => { source.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+  expect(screen.queryByText("I read a book.")).not.toBeInTheDocument();
+  await click();
+  expect(await screen.findByText("I read a book.")).toBeVisible();
+  expect(requests()).toHaveLength(2);
+  // Follow-up questions carry the passage and the answers before them.
+  const answers: Array<(value: unknown) => void> = [];
+  const failures: Array<(reason: unknown) => void> = [];
+  const asked: Array<Record<string, unknown>> = [];
+  const earlier = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args, options) => {
+    if (command !== "ask_about_sentence") return earlier(command, args, options);
+    asked.push(args as Record<string, unknown>);
+    channel = (args as unknown as { onText: typeof channel }).onText;
+    return new Promise((resolve, reject) => { answers.push(resolve); failures.push(reject); });
+  });
+  const input = screen.getByLabelText("Question about this passage");
+  fireEvent.change(input, { target: { value: "Why を?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0]).toMatchObject({ word: "読んだ", passage: { sentence: "本を読んだ。" }, asked: { turns: [], question: "Why を?" } });
+  act(() => { channel.onmessage('{"answer":"It marks the obj'); });
+  expect(screen.getByText("It marks the obj")).toBeVisible();
+  await act(async () => answers[0]({ analysis: "It marks the object.", model: "claude-x", tokens: { total: 300 } }));
+  expect(screen.getByText(/1,500 tokens/)).toBeVisible();
+  fireEvent.change(input, { target: { value: "And は?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await act(async () => failures[1]("usage limit reached"));
+  fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+  await waitFor(() => expect(asked).toHaveLength(3));
+  expect(asked[2]).toMatchObject({ asked: { turns: [{ question: "Why を?", answer: "It marks the object." }], question: "And は?" } });
+  await act(async () => failures[2]("Cancelled."));
+  expect(screen.queryByText("And は?")).not.toBeInTheDocument();
+  expect(screen.getByText("It marks the object.")).toBeVisible();
+});
+
+it("writes a recap only on a click, from the text before the page", async () => {
+  const source = document.implementation.createHTMLDocument();
+  source.body.innerHTML = "<p>朝だ。</p><p>秘密だ。</p>";
+  const range = source.createRange();
+  range.setStart(source.querySelectorAll("p")[1].firstChild!, 0);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let finish: (value: unknown) => void = () => {};
+  vi.mocked(invoke).mockImplementation(async (command, args, options) =>
+    command === "story_so_far" ? new Promise(resolve => { finish = resolve; }) : original(command, args, options));
+  const requests = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "story_so_far");
+  const { unmount } = render(<EpubReader bookId={1} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Story so far" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Story so far" }));
+  // An unknown place could send later text, so nothing is sent.
+  fireEvent.click(screen.getByRole("button", { name: /Write recap/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("nothing was sent");
+  expect(requests()).toHaveLength(0);
+  mock.location = { start: { index: 4, cfi: "epubcfi(/6/10!/4/4/1:0)" } };
+  mock.getRange.mockReturnValue(range);
+  fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
+  await waitFor(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0][1]).toMatchObject({ bookId: 1, place: { spine: 4, text: "朝だ。" } });
+  await act(async () => finish({ analysis: { recent: "It is morning.", story: ["Mio woke up."], people: [{ name: "澪", reading: "みお", description: "The narrator" }], open: [] }, model: "claude-x", tokens: { total: 900 } }));
+  expect(screen.getByText("Mio woke up.")).toBeVisible();
+  expect(screen.getByText("The narrator")).toBeVisible();
+  // Closing the panel keeps the recap; closing the book ends an unfinished one.
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByText("Mio woke up.")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Story so far" }));
+  expect(screen.getByText("Mio woke up.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /Write again/ }));
+  await waitFor(() => expect(requests()).toHaveLength(2));
+  unmount();
+  expect(invoke).toHaveBeenCalledWith("cancel_story_so_far");
+});
+
+const quizAnswer = {
+  questions: [
+    { question: "Who moved to town?", answer: "Mio", wrong: ["Kenta", "Aoi", "Rin"], explanation: "She arrives first.", quote: "澪が来た。" },
+    { question: "Why did he lie?", answer: "To protect him", wrong: ["For money", "As a joke", "Out of anger"], explanation: "He feared for him.", quote: "" },
+  ],
+};
+/** Two chapters in two files, with the reader on the last page of the first. */
+function twoChapters(offer: boolean) {
+  const long = "澪が来た。".repeat(120);
+  mock.sections = [`<p>${long}</p>`, "<p>秘密だ。</p>"].map((html, index) =>
+    ({ index, href: `${index}.xhtml`, url: `/${index}.xhtml`, linear: true, html }));
+  mock.toc = [{ label: "第一章", href: "0.xhtml" }, { label: "第二章", href: "1.xhtml" }];
+  const page = (index: number, displayed: { page: number; total: number }) => {
+    const doc = new DOMParser().parseFromString(mock.sections[index].html, "text/html");
+    const range = doc.createRange();
+    const text = doc.querySelector("p")!.firstChild as Text;
+    range.setStart(text, index ? 2 : text.length);
+    mock.getRange.mockReturnValue(range);
+    mock.location = { start: { index, cfi: `cfi-${index}`, displayed }, end: { index, cfi: `end-${index}`, displayed } };
+    mock.listeners.get("relocated")?.(mock.location);
+  };
+  mock.next.mockImplementation(async () => page(1, { page: 1, total: 2 }));
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  const answers: ((value: unknown) => void)[] = [];
+  vi.mocked(invoke).mockImplementation(async (command, args, options) =>
+    command === "reader_ai_options" ? { quiz_offer: offer, quiz_questions: 6 }
+      : command === "quiz_chapter" ? new Promise(resolve => { answers.push(resolve); }) : original(command, args, options));
+  const requests = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "quiz_chapter");
+  return { long, page, answers, requests };
+}
+
+it("offers a quiz after a chapter, sends only that chapter on a click and accepts I don't know", async () => {
+  const { long, page, answers, requests } = twoChapters(true);
+  const { unmount } = render(<EpubReader bookId={1} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Chapter quiz" })).toBeEnabled());
+  await act(async () => page(0, { page: 3, total: 3 }));
+  fireEvent.click(screen.getByLabelText("Next page"));
+  const accept = await screen.findByRole("button", { name: /Take a quick quiz/ });
+  expect(within(accept.parentElement!).getByText("第一章")).toBeVisible();
+  expect(requests()).toHaveLength(0);
+  fireEvent.click(accept);
+  await waitFor(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0][1]).toMatchObject({ bookId: 1, chapter: { label: "第一章", text: long } });
+  await act(async () => answers[0]({ analysis: quizAnswer, model: "claude-x", tokens: { total: 900 } }));
+  const answersShown = () => within(screen.getByRole("group", { name: "Answers" })).getAllByRole("button");
+  expect(answersShown()).toHaveLength(5);
+  expect(screen.queryByText("She arrives first.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Kenta" }));
+  expect(screen.getByText("Not quite.")).toBeVisible();
+  expect(screen.getByRole("button", { name: /Mio.*Correct answer/ })).toBeDisabled();
+  expect(screen.getByText("澪が来た。")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Next question" }));
+  fireEvent.click(screen.getByRole("button", { name: "I don't know" }));
+  expect(screen.getByText("Here is the answer.")).toBeVisible();
+  expect(screen.getByText("That was the last question.")).toBeVisible();
+  // Closing the panel keeps the quiz; closing the book ends an unfinished one.
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Chapter quiz" }));
+  expect(screen.getByText("Why did he lie?")).toBeVisible();
+  fireEvent.click(await screen.findByText("New quiz"));
+  expect(screen.getByLabelText(/The previous chapter/)).toBeChecked();
+  expect(screen.getByLabelText("Questions")).toHaveValue("6");
+  fireEvent.click(screen.getByLabelText("Everything up to this page"));
+  fireEvent.change(screen.getByLabelText("Questions"), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: /Start quiz/ }));
+  await waitFor(() => expect(requests()).toHaveLength(2));
+  expect(requests()[1][1]).toMatchObject({ chapter: { label: "第一章 – 第二章", text: `${long}\n秘密`, questions: 10 } });
+  unmount();
+  expect(invoke).toHaveBeenCalledWith("cancel_chapter_quiz");
+});
+
+it("offers nothing when it is turned off, and mid-chapter sends only text up to the page", async () => {
+  const { page, requests } = twoChapters(false);
+  render(<EpubReader bookId={1} onClose={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Chapter quiz" })).toBeEnabled());
+  await act(async () => page(0, { page: 3, total: 3 }));
+  fireEvent.click(screen.getByLabelText("Next page"));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("reader_ai_options", { tool: "claude" }));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(screen.queryByRole("button", { name: /Take a quick quiz/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Chapter quiz" }));
+  fireEvent.click(await screen.findByLabelText(/This chapter, up to this page/));
+  fireEvent.click(screen.getByRole("button", { name: /Start quiz/ }));
+  await waitFor(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0][1]).toMatchObject({ chapter: { label: "第二章", text: "秘密" } });
 });

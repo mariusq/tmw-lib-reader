@@ -68,6 +68,12 @@ pub struct ScanController {
     scans: Mutex<HashMap<String, ActiveScan>>,
 }
 
+/// As the catalog stores it.
+pub fn modified_time(metadata: &std::fs::Metadata) -> Option<i64> {
+    let time = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(time.as_secs() as i64)
+}
+
 impl ScanController {
     pub fn while_idle<T>(&self, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let scans = self.scans.lock().expect("scan mutex poisoned");
@@ -489,12 +495,7 @@ fn discover_files(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let modified_time = file_metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|time| time.as_secs() as i64)
-                .unwrap_or_default();
+            let modified_time = modified_time(&file_metadata).unwrap_or_default();
             let file_path = path.to_string_lossy().into_owned();
             batch.push(ScanCandidate {
                 path,
